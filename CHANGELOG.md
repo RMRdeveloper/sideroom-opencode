@@ -1,0 +1,12 @@
+# @rmrdeveloper/sideroom-opencode
+
+## 2.0.0
+
+### Major Changes
+
+- 5c93504: - Remove Visual Context entirely: browser companion, `sideroom_visual_setup`, `F7` menu, visual RPC methods/events, assets, skill, and unused dependencies.
+  - Fix session lifecycle: per-session TUI interactivity for `sideroom_ask`/`sideroom_todo`, subagent review limits (`review.subagents`), restores on fork/revert, and resets only after completed compaction or new idle user turns.
+  - Harden guidelines and rules: verify delivered guide content, report all missing guides or rule violations in multi-file patches, and support OpenCode's fuzzy `edit` matching.
+  - Improve Jev: interruption and key-rotation handling, dependency-aware note invalidation, plan review (`reviewPlans`), `/jev status` and `/jev help` commands, and ask notes delivered through the review bus.
+  - Add strict configuration validation with warnings, `rules` severities/thresholds, `guidelines.gateUnrecognized`, and `opencode.jsonc` plugin option overrides.
+  - Improve the skill loader (multiline YAML, body-only content, folder ids), add `check:pack`, and add Stryker mutation testing.
