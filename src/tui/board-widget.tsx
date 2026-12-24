@@ -1,4 +1,4 @@
-import { For, Show, createMemo } from 'solid-js';
+import { For, Show, createMemo, createSignal } from 'solid-js';
 import type { ResolvedTheme } from '@opencode/theme/tui';
 import type { ModifiedFile } from '../extensions/modified-files/model.ts';
 import { TODO_STATUS, type TodoItem } from '../extensions/todo/model.ts';
@@ -6,7 +6,6 @@ import {
   boardStatusColor,
   type CompactBoardRow,
   fileHref,
-  formatBoardProgress,
   formatCompactBoard,
   formatCompactFiles,
   formatVisualWidgetLine,
@@ -38,78 +37,61 @@ function SidebarBoardRow(props: SidebarBoardRowProps) {
       <text fg={color} flexShrink={0}>
         {` ${props.row.glyph} `}
       </text>
-      <Show
-        when={props.row.status === TODO_STATUS.inProgress}
-        fallback={
-          <text fg={color} flexGrow={1} wrapMode="word">
-            {props.row.content}
-          </text>
-        }
-      >
-        <text
-          fg={props.theme.text.action.primary.base}
-          flexGrow={1}
-          wrapMode="word"
-        >
-          <strong>{props.row.content}</strong>
-        </text>
-      </Show>
+      <text fg={color} flexGrow={1} wrapMode="word">
+        {props.row.content}
+      </text>
     </box>
   );
 }
 
 export function SidebarBoard(props: SidebarBoardProps) {
+  const [open, setOpen] = createSignal(true);
   const board = createMemo(() => formatCompactBoard(props.items()));
-  const progress = createMemo(() => formatBoardProgress(props.items()));
-  const active = createMemo(() =>
-    board().visible.filter((row) => row.status === TODO_STATUS.inProgress),
-  );
-  const pending = createMemo(() =>
-    board().visible.filter((row) => row.status === TODO_STATUS.pending),
-  );
-  const resolved = createMemo(() =>
-    board().visible.filter(
-      (row) =>
-        row.status === TODO_STATUS.completed ||
-        row.status === TODO_STATUS.cancelled,
-    ),
+  const canCollapse = createMemo(() => props.items().length > 2);
+  const expanded = createMemo(() => !canCollapse() || open());
+  const remaining = createMemo(
+    () =>
+      props.items().filter(
+        (item) =>
+          item.status === TODO_STATUS.pending ||
+          item.status === TODO_STATUS.inProgress,
+      ).length,
   );
   return (
     <Show when={props.items().length > 0}>
       <box flexDirection="column">
-        <box flexDirection="row" justifyContent="space-between">
-          <text fg={props.theme.text.muted}>
+        <box
+          flexDirection="row"
+          gap={1}
+          onMouseDown={() => {
+            if (canCollapse()) {
+              setOpen(!open());
+            }
+          }}
+        >
+          <Show when={canCollapse()}>
+            <text fg={props.theme.text.base}>{open() ? '▼' : '▶'}</text>
+          </Show>
+          <text fg={props.theme.text.base}>
             <strong>Work board</strong>
           </text>
-          <text fg={props.theme.text.faint}>{`${progress()} · F9`}</text>
+          <Show when={canCollapse() && !open()}>
+            <text fg={props.theme.text.muted}>
+              {`(${String(remaining())} remaining)`}
+            </text>
+          </Show>
+          <box flexGrow={1} />
+          <text fg={props.theme.text.faint}>F9</text>
         </box>
-        <Show when={active().length > 0}>
-          <box flexDirection="column" marginTop={1}>
-            <For each={active()}>
-              {(row) => <SidebarBoardRow theme={props.theme} row={row} />}
-            </For>
-          </box>
-        </Show>
-        <Show when={pending().length > 0}>
-          <box flexDirection="column" marginTop={1}>
-            <text fg={props.theme.text.faint}>Pending</text>
-            <For each={pending()}>
-              {(row) => <SidebarBoardRow theme={props.theme} row={row} />}
-            </For>
-          </box>
-        </Show>
-        <Show when={resolved().length > 0}>
-          <box flexDirection="column" marginTop={1}>
-            <text fg={props.theme.text.faint}>Done</text>
-            <For each={resolved()}>
-              {(row) => <SidebarBoardRow theme={props.theme} row={row} />}
-            </For>
-          </box>
-        </Show>
-        <Show when={board().overflowHint !== undefined}>
-          <box marginTop={1}>
-            <text fg={props.theme.text.faint}>{board().overflowHint}</text>
-          </box>
+        <Show when={expanded()}>
+          <For each={board().visible}>
+            {(row) => <SidebarBoardRow theme={props.theme} row={row} />}
+          </For>
+          <Show when={board().overflowHint !== undefined}>
+            <text fg={props.theme.text.faint}>
+              {` ${board().overflowHint}`}
+            </text>
+          </Show>
         </Show>
       </box>
     </Show>

@@ -29,10 +29,10 @@ export interface VisibleRangeInput {
 }
 
 const STATUS_GLYPH: Readonly<Record<TodoItem['status'], string>> = {
-  [TODO_STATUS.inProgress]: '▸',
-  [TODO_STATUS.pending]: '○',
-  [TODO_STATUS.completed]: '✓',
-  [TODO_STATUS.cancelled]: '×',
+  [TODO_STATUS.inProgress]: '[•]',
+  [TODO_STATUS.pending]: '[ ]',
+  [TODO_STATUS.completed]: '[✓]',
+  [TODO_STATUS.cancelled]: '[-]',
 };
 
 export interface CompactBoardRow {
@@ -173,22 +173,12 @@ export function boardStatusColor(
   status: TodoItem['status'],
 ): RGBA {
   if (status === TODO_STATUS.inProgress) {
-    return theme.text.action.primary.base;
-  }
-  if (status === TODO_STATUS.completed) {
-    return theme.text.feedback.success.muted;
+    return theme.text.feedback.warning.base;
   }
   if (status === TODO_STATUS.cancelled) {
     return theme.text.faint;
   }
   return theme.text.muted;
-}
-
-export function formatBoardProgress(items: readonly TodoItem[]): string {
-  const completed = items.filter(
-    (item) => item.status === TODO_STATUS.completed,
-  ).length;
-  return `${String(completed)}/${String(items.length)}`;
 }
 
 export function modifiedFileColor(
