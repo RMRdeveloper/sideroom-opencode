@@ -12,6 +12,7 @@ import { registerPackagedSkills } from './extensions/skills-pack/index.ts';
 import { registerTodo } from './extensions/todo/index.ts';
 import { registerVisualContext } from './extensions/visual-context/index.ts';
 import { SideroomRpc } from './rpc.ts';
+import { createTuiPresence } from './shared/tui-presence.ts';
 
 function toJsonRecord(value: unknown): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
@@ -29,8 +30,8 @@ export default Plugin.define({
   id: 'sideroom',
   async setup(ctx) {
     const bus = createSideroomBus();
-    const attachedTuiClients = new Set<string>();
-    const isInteractive = () => attachedTuiClients.size > 0;
+    const tuiPresence = createTuiPresence();
+    const isInteractive = () => tuiPresence.isAttached();
 
     let emitEvent: (
       name:
@@ -102,14 +103,12 @@ export default Plugin.define({
     const rpcRegistration = await ctx.rpc.register(SideroomRpc, {
       tuiAttach: async (input) => {
         const clientId = readStringField(input, 'clientId');
-        if (clientId.length > 0) {
-          attachedTuiClients.add(clientId);
-        }
+        tuiPresence.attach(clientId);
         return { ok: true };
       },
       tuiDetach: async (input) => {
         const clientId = readStringField(input, 'clientId');
-        attachedTuiClients.delete(clientId);
+        tuiPresence.detach(clientId);
         return { ok: true };
       },
       getBoard: async (input) => {
@@ -199,7 +198,7 @@ export default Plugin.define({
     };
 
     return async () => {
-      attachedTuiClients.clear();
+      tuiPresence.clear();
       jev.dispose();
       await visual.dispose();
       await rpcRegistration.dispose();
