@@ -1,5 +1,11 @@
 # @rmrdeveloper/sideroom-opencode
 
+## 2.0.2
+
+### Patch Changes
+
+- dc0d9f8: Replace the machine-specific local path in the README install example with the published package name.
+
 ## 2.0.1
 
 ### Patch Changes
