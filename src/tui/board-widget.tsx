@@ -13,24 +13,50 @@ import {
 
 export interface ComposerTopWidgetProps {
   readonly theme: ResolvedTheme;
-  readonly items: () => readonly TodoItem[];
   readonly files: () => readonly ModifiedFile[];
   readonly cwd: () => string;
   readonly visualPendingCount: () => number;
   readonly visualConnected: () => boolean;
 }
 
-export function ComposerTopWidget(props: ComposerTopWidgetProps) {
+export interface SidebarBoardProps {
+  readonly theme: ResolvedTheme;
+  readonly items: () => readonly TodoItem[];
+}
+
+export function SidebarBoard(props: SidebarBoardProps) {
   const board = createMemo(() => formatCompactBoard(props.items()));
+  return (
+    <Show when={board().visible.length > 0}>
+      <box flexDirection="column">
+        <box flexDirection="row" justifyContent="space-between">
+          <text fg={props.theme.text.muted}>
+            {`Work board (${String(props.items().length)})`}
+          </text>
+          <text fg={props.theme.text.faint}>F9</text>
+        </box>
+        <For each={board().visible}>
+          {(row) => (
+            <text fg={boardStatusColor(props.theme, row.status)}>
+              {`${row.glyph} ${row.content}`}
+            </text>
+          )}
+        </For>
+        <Show when={board().overflowHint !== undefined}>
+          <text fg={props.theme.text.faint}>{board().overflowHint}</text>
+        </Show>
+      </box>
+    </Show>
+  );
+}
+
+export function ComposerTopWidget(props: ComposerTopWidgetProps) {
   const files = createMemo(() => formatCompactFiles(props.cwd(), props.files()));
   const visualLine = createMemo(() =>
     formatVisualWidgetLine(props.visualPendingCount(), props.visualConnected()),
   );
   const hasAny = createMemo(
-    () =>
-      board().visible.length > 0 ||
-      files().visible.length > 0 ||
-      visualLine() !== undefined,
+    () => files().visible.length > 0 || visualLine() !== undefined,
   );
 
   return (
@@ -41,32 +67,8 @@ export function ComposerTopWidget(props: ComposerTopWidgetProps) {
         paddingRight={1}
         marginBottom={1}
       >
-        <Show when={board().visible.length > 0}>
-          <box flexDirection="column">
-            <box flexDirection="row" justifyContent="space-between">
-              <text fg={props.theme.text.muted}>
-                {`Work board (${String(props.items().length)})`}
-              </text>
-              <text fg={props.theme.text.faint}>F9</text>
-            </box>
-            <For each={board().visible}>
-              {(row) => (
-                <text fg={boardStatusColor(props.theme, row.status)}>
-                  {`${row.glyph} ${row.content}`}
-                </text>
-              )}
-            </For>
-            <Show when={board().overflowHint !== undefined}>
-              <text fg={props.theme.text.faint}>{board().overflowHint}</text>
-            </Show>
-          </box>
-        </Show>
-
         <Show when={files().visible.length > 0}>
-          <box
-            flexDirection="column"
-            marginTop={board().visible.length > 0 ? 1 : 0}
-          >
+          <box flexDirection="column">
             <box flexDirection="row" justifyContent="space-between">
               <text fg={props.theme.text.muted}>
                 {`Edited files (${String(props.files().length)})`}
@@ -94,7 +96,7 @@ export function ComposerTopWidget(props: ComposerTopWidgetProps) {
         </Show>
 
         <Show when={visualLine() !== undefined}>
-          <box marginTop={1}>
+          <box marginTop={files().visible.length > 0 ? 1 : 0}>
             <text fg={props.theme.text.feedback.info.base}>{visualLine()}</text>
           </box>
         </Show>

@@ -9,7 +9,7 @@ import type { VisualStateSnapshot } from './extensions/visual-context/index.ts';
 import { SideroomRpc } from './rpc.ts';
 import { AskDialog } from './tui/ask-dialog.tsx';
 import { BoardOverlay } from './tui/board-overlay.tsx';
-import { ComposerTopWidget } from './tui/board-widget.tsx';
+import { ComposerTopWidget, SidebarBoard } from './tui/board-widget.tsx';
 import { FilesOverlay } from './tui/files-overlay.tsx';
 import { startHeartbeat } from './tui/heartbeat.ts';
 import { openJevMenu } from './tui/jev-overlay.tsx';
@@ -341,7 +341,6 @@ export default Plugin.define({
         return (
           <ComposerTopWidget
             theme={context.theme}
-            items={() => boards()[input.sessionID] ?? []}
             files={() => filesBySession()[input.sessionID]?.files ?? []}
             cwd={() => filesBySession()[input.sessionID]?.cwd ?? ''}
             visualPendingCount={() =>
@@ -350,6 +349,19 @@ export default Plugin.define({
             visualConnected={() =>
               visualBySession()[input.sessionID]?.connected ?? false
             }
+          />
+        );
+      },
+    });
+
+    const disposeSidebarBoard = context.ui.slot({
+      append: 'sidebar.content',
+      render: (input) => {
+        void hydrateSession(input.sessionID);
+        return (
+          <SidebarBoard
+            theme={context.theme}
+            items={() => boards()[input.sessionID] ?? []}
           />
         );
       },
@@ -536,6 +548,7 @@ export default Plugin.define({
       stopJev();
       stopVisual();
       disposeComposerSlot();
+      disposeSidebarBoard();
       disposeFooterSlot();
       await Promise.allSettled(
         [...locations.values()].map((location) =>
