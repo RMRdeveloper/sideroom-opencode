@@ -1,10 +1,11 @@
 import { For, Show, createMemo } from 'solid-js';
 import type { ResolvedTheme } from '@opencode/theme/tui';
 import type { ModifiedFile } from '../extensions/modified-files/model.ts';
-import type { TodoItem } from '../extensions/todo/model.ts';
+import { TODO_STATUS, type TodoItem } from '../extensions/todo/model.ts';
 import {
   boardStatusColor,
   fileHref,
+  formatBoardProgress,
   formatCompactBoard,
   formatCompactFiles,
   formatVisualWidgetLine,
@@ -26,22 +27,49 @@ export interface SidebarBoardProps {
 
 export function SidebarBoard(props: SidebarBoardProps) {
   const board = createMemo(() => formatCompactBoard(props.items()));
+  const progress = createMemo(() => formatBoardProgress(props.items()));
   return (
-    <Show when={board().visible.length > 0}>
+    <Show when={props.items().length > 0}>
       <box flexDirection="column">
         <box flexDirection="row" justifyContent="space-between">
           <text fg={props.theme.text.muted}>
-            {`Work board (${String(props.items().length)})`}
+            <strong>Work board</strong>
           </text>
-          <text fg={props.theme.text.faint}>F9</text>
+          <text fg={props.theme.text.faint}>{`${progress()} · F9`}</text>
         </box>
-        <For each={board().visible}>
-          {(row) => (
-            <text fg={boardStatusColor(props.theme, row.status)}>
-              {`${row.glyph} ${row.content}`}
-            </text>
-          )}
-        </For>
+        <box flexDirection="column" marginTop={1}>
+          <For each={board().visible}>
+            {(row) => (
+              <box flexDirection="row" gap={1}>
+                <text fg={boardStatusColor(props.theme, row.status)}>
+                  <strong>{row.glyph}</strong>
+                </text>
+                <box flexGrow={1} minWidth={0}>
+                  <Show
+                    when={row.status === TODO_STATUS.inProgress}
+                    fallback={
+                      <text
+                        fg={boardStatusColor(props.theme, row.status)}
+                        wrapMode="none"
+                        truncate={true}
+                      >
+                        {row.content}
+                      </text>
+                    }
+                  >
+                    <text
+                      fg={props.theme.text.action.primary.base}
+                      wrapMode="none"
+                      truncate={true}
+                    >
+                      <strong>{row.content}</strong>
+                    </text>
+                  </Show>
+                </box>
+              </box>
+            )}
+          </For>
+        </box>
         <Show when={board().overflowHint !== undefined}>
           <text fg={props.theme.text.faint}>{board().overflowHint}</text>
         </Show>

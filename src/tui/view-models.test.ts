@@ -5,6 +5,7 @@ import {
   digitOptionIndex,
   fileHref,
   formatAnswerSummary,
+  formatBoardProgress,
   formatBoardSummary,
   formatCompactBoard,
   formatCompactFiles,
@@ -27,9 +28,11 @@ describe('TUI view-models', () => {
     ];
     const compact = formatCompactBoard(items);
     assert.equal(compact.visible.length, 5);
+    assert.equal(compact.visible[0]?.id, '7');
     assert.ok(compact.visible.some((row) => row.id === '7'));
     assert.equal(compact.hiddenCount, 2);
-    assert.match(compact.overflowHint ?? '', /\+2 more · F9: view all/);
+    assert.equal(compact.overflowHint, '…+2 more');
+    assert.equal(formatBoardProgress(items), '2/7');
   });
 
   it('caps compact edited files to 5 recent paths and marks external paths', () => {

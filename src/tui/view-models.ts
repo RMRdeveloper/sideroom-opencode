@@ -91,7 +91,7 @@ export function formatCompactBoard(
   addUpToCap(pending);
   addUpToCap(resolved);
 
-  const visible = items
+  const visible = [...inProgress, ...pending, ...resolved]
     .filter((item) => selectedIds.has(item.id))
     .map((item) => ({
       id: item.id,
@@ -102,9 +102,7 @@ export function formatCompactBoard(
 
   const hiddenCount = Math.max(0, items.length - visible.length);
   const overflowHint =
-    hiddenCount > 0
-      ? `…+${String(hiddenCount)} more · F9: view all`
-      : undefined;
+    hiddenCount > 0 ? `…+${String(hiddenCount)} more` : undefined;
 
   return { visible, hiddenCount, overflowHint };
 }
@@ -178,12 +176,19 @@ export function boardStatusColor(
     return theme.text.action.primary.base;
   }
   if (status === TODO_STATUS.completed) {
-    return theme.text.feedback.success.base;
+    return theme.text.feedback.success.muted;
   }
   if (status === TODO_STATUS.cancelled) {
     return theme.text.faint;
   }
-  return theme.text.base;
+  return theme.text.muted;
+}
+
+export function formatBoardProgress(items: readonly TodoItem[]): string {
+  const completed = items.filter(
+    (item) => item.status === TODO_STATUS.completed,
+  ).length;
+  return `${String(completed)}/${String(items.length)}`;
 }
 
 export function modifiedFileColor(
