@@ -112,13 +112,16 @@ export function recordGuidelineRead(
 export function missingGuidelinesReason(
   state: GuidelineReadState,
   targetPath: string,
+  gateUnrecognized = false,
 ): string | undefined {
   const requiredGuide = languageGuideFor(targetPath);
-  if (requiredGuide === undefined) {
+  if (requiredGuide === undefined && !gateUnrecognized) {
     return undefined;
   }
   const missingSkill = !state.skillRead;
-  const missingGuide = !state.languageGuidesRead.has(requiredGuide);
+  const missingGuide =
+    requiredGuide !== undefined
+    && !state.languageGuidesRead.has(requiredGuide);
   if (!missingSkill && !missingGuide) {
     return undefined;
   }
@@ -126,7 +129,7 @@ export function missingGuidelinesReason(
   if (missingSkill) {
     needed.push(GUIDELINE_SKILL_PATH);
   }
-  if (missingGuide) {
+  if (missingGuide && requiredGuide !== undefined) {
     needed.push(requiredGuide);
   }
   return `Blocked: load the Sideroom coding guidelines before editing ${targetPath}. Call ${GUIDELINES_TOOL_NAME}({ path: ${JSON.stringify(targetPath)} }) directly (or read in full without offset/limit: ${needed.join(', ')}).`;
@@ -135,6 +138,7 @@ export function missingGuidelinesReason(
 export async function registerGuidelineGuard(
   ctx: Plugin.Context,
   sessions: SessionRegistry<GuidelineReadState>,
+  options: { readonly isGateUnrecognized?: () => boolean } = {},
 ): Promise<void> {
   await ctx.tool.hook('execute.before', (event) => {
     const state = sessions.get(event.sessionID);
@@ -152,14 +156,22 @@ export async function registerGuidelineGuard(
       return;
     }
     const operations = extractMutationOperations(event.tool, event.input);
+    const missing: string[] = [];
     for (const operation of operations) {
       if (operation.kind === 'delete') {
         continue;
       }
-      const reason = missingGuidelinesReason(state, operation.path);
+      const reason = missingGuidelinesReason(
+        state,
+        operation.path,
+        options.isGateUnrecognized?.() === true,
+      );
       if (reason !== undefined) {
-        throw new Error(reason);
+        missing.push(reason);
       }
+    }
+    if (missing.length > 0) {
+      throw new Error([...new Set(missing)].join('\n'));
     }
   });
 
@@ -170,9 +182,10 @@ export async function registerGuidelineGuard(
       const delivered = state.pendingLoads.get(event.id);
       state.pendingLoads.delete(event.id);
       if (
-        event.status !== 'completed' ||
-        event.codemode ||
-        delivered === undefined
+        event.status !== 'completed'
+        || event.codemode
+        || delivered === undefined
+        || !deliveredGuidelines(event.result, delivered)
       ) {
         return;
       }
@@ -198,6 +211,29 @@ export async function registerGuidelineGuard(
         recordGuidelineRead(state, pending.path, pending.cwd);
       }
     }
+  });
+}
+
+function deliveredGuidelines(
+  result: unknown,
+  delivered: GuidelinesToolResult,
+): boolean {
+  if (typeof result !== 'object' || result === null || !('content' in result)) {
+    return false;
+  }
+  const content = (result as { readonly content?: unknown }).content;
+  if (!Array.isArray(content) || content.length !== delivered.content.length) {
+    return false;
+  }
+  return delivered.content.every((part, index) => {
+    const actual = content[index] as
+      | { readonly type?: unknown; readonly text?: unknown }
+      | undefined;
+    return (
+      actual !== undefined
+      && actual.type === 'text'
+      && actual.text === part.text
+    );
   });
 }
 

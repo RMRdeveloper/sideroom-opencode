@@ -29,6 +29,8 @@ export const RULE_SEVERITY: Readonly<Record<RuleId, RuleSeverity>> = {
   'focused-tests': SEVERITY.warn,
 };
 
+export const ALL_RULE_IDS = Object.keys(RULE_SEVERITY) as RuleId[];
+
 export const RULE_LABEL: Readonly<Record<RuleId, string>> = {
   'braced-conditionals': 'Braced conditionals',
   'explicit-any': 'Explicit any',

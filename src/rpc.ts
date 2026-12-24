@@ -8,7 +8,10 @@ export const SideroomRpc = Rpc.define({
     tuiAttach: {
       input: {
         type: 'object',
-        properties: { clientId: { type: 'string' } },
+        properties: {
+          clientId: { type: 'string' },
+          activeSessionID: { type: 'string' },
+        },
         required: ['clientId'],
       },
       output: {
@@ -93,56 +96,8 @@ export const SideroomRpc = Rpc.define({
       input: AnyObjectSchema,
       output: AnyObjectSchema,
     },
-    getVisualState: {
-      input: {
-        type: 'object',
-        properties: { sessionID: { type: 'string' } },
-        required: ['sessionID'],
-      },
-      output: AnyObjectSchema,
-    },
-    pairVisual: {
-      input: {
-        type: 'object',
-        properties: { sessionID: { type: 'string' } },
-        required: ['sessionID'],
-      },
-      output: AnyObjectSchema,
-    },
-    stopVisual: {
-      input: {
-        type: 'object',
-        properties: { sessionID: { type: 'string' } },
-        required: ['sessionID'],
-      },
-      output: AnyObjectSchema,
-    },
-    clearVisual: {
-      input: {
-        type: 'object',
-        properties: { sessionID: { type: 'string' } },
-        required: ['sessionID'],
-      },
-      output: AnyObjectSchema,
-    },
-    chooseVisualCandidate: {
+    getConfigWarnings: {
       input: AnyObjectSchema,
-      output: AnyObjectSchema,
-    },
-    discoverVisualProjects: {
-      input: AnyObjectSchema,
-      output: AnyObjectSchema,
-    },
-    associateVisualProject: {
-      input: {
-        type: 'object',
-        properties: {
-          sessionID: { type: 'string' },
-          project: { type: 'string' },
-          page: { type: 'string' },
-        },
-        required: ['sessionID', 'project', 'page'],
-      },
       output: AnyObjectSchema,
     },
   },
@@ -152,7 +107,6 @@ export const SideroomRpc = Rpc.define({
     askRequested: { schema: AnyObjectSchema },
     askResolved: { schema: AnyObjectSchema },
     jevUpdated: { schema: AnyObjectSchema },
-    visualUpdated: { schema: AnyObjectSchema },
   },
 });
 

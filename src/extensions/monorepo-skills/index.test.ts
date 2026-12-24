@@ -82,4 +82,47 @@ describe('monorepo-skills extension', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('parses multiline YAML, keys ids by folder, uses only the body, and skips loose files without frontmatter', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sideroom-monorepo-yaml-'));
+    try {
+      const skillDirectory = join(
+        root,
+        'packages/api/.opencode/skills/api-deploy',
+      );
+      mkdirSync(skillDirectory, { recursive: true });
+      writeFileSync(
+        join(skillDirectory, 'SKILL.md'),
+        '---\nname: Pretty Deploy\ndescription: >-\n  Deploy the API service\n  and verify health.\nmetadata:\n  author: Team\n---\nRun deploy.\n',
+      );
+      mkdirSync(join(root, 'packages/api/.opencode/skills/group'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(root, 'packages/api/.opencode/skills/group/notes.md'),
+        'Plain notes without frontmatter.\n',
+      );
+      writeFileSync(
+        join(root, 'packages/api/.opencode/skills/group/extra.md'),
+        '---\nname: extra\ndescription: A nested loose skill\n---\nExtra body\n',
+      );
+
+      const host = createFakeOpenCodeHost(root);
+      await registerMonorepoSkills(host.ctx);
+
+      const skill = host.skills.get('api-deploy');
+      assert.ok(skill !== undefined);
+      assert.equal(skill.name, 'Pretty Deploy');
+      assert.equal(skill.description, 'Deploy the API service and verify health.');
+      assert.equal(skill.content, 'Run deploy.');
+      const extra = host.skills.get('extra');
+      assert.ok(extra !== undefined);
+      assert.equal(extra.id, 'extra');
+      assert.equal(extra.content, 'Extra body');
+      assert.equal(host.skills.has('notes'), false);
+      assert.equal(host.skills.has('skills'), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

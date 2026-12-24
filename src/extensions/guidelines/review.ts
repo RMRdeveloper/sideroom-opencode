@@ -14,6 +14,7 @@ import {
   type MutationOperation,
 } from '../../shared/opencode-tools.ts';
 import { isMissingFile } from '../../shared/read-file.ts';
+import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { isSourcePath, isTestPath } from '../../shared/source-path.ts';
 import { hasTestSetup } from './test-setup.ts';
@@ -52,6 +53,9 @@ export interface ReviewSignals {
 export interface ReviewGuardOptions {
   readonly loadSettings?: () => SideroomSettings;
   readonly hasTestSetup?: (cwd: string) => boolean;
+  readonly sessionEvents?: SessionEvents;
+  readonly isSessionRunning?: (sessionID: string) => boolean;
+  readonly isSubagent?: (sessionID: string) => Promise<boolean>;
 }
 
 export function createReviewState(): ReviewState {
@@ -208,8 +212,22 @@ export async function registerReviewGuard(
   const pendingMutations = new Map<string, readonly PendingMutationSummary[]>();
 
   await ctx.session.hook('prompt', (event) => {
+    if (options.isSessionRunning?.(event.sessionID) === true) {
+      return;
+    }
     resetReviewTurn(sessions.get(event.sessionID));
   });
+
+  const resetEventTurn = (event: {
+    readonly sessionID: string | undefined;
+  }): void => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    resetReviewTurn(sessions.get(event.sessionID));
+  };
+  options.sessionEvents?.on('session.revert.committed', resetEventTurn);
+  options.sessionEvents?.on('session.revert.cleared', resetEventTurn);
 
   await ctx.tool.hook('execute.before', (event) => {
     if (!isFileMutationTool(event.tool)) {
@@ -244,6 +262,17 @@ export async function registerReviewGuard(
   });
 
   await ctx.session.hook('experimental.idle', async (event) => {
+    const settings = readSettings();
+    const subagent =
+      options.isSubagent !== undefined
+      && (await options.isSubagent(event.sessionID));
+    if (subagent && settings.review.subagents === 'off') {
+      return;
+    }
+    const maxPasses =
+      subagent && settings.review.subagents === 'once'
+        ? Math.min(1, settings.review.maxPasses)
+        : settings.review.maxPasses;
     const ownBackground = event.background.some(
       (job) => job.sessionID === event.sessionID,
     );
@@ -259,7 +288,6 @@ export async function registerReviewGuard(
       state.notes.push(...busNotes);
     }
 
-    const settings = readSettings();
     const jevBatch = bus.pullJevNotes(event.sessionID);
     const jevNotes =
       jevBatch?.text !== undefined && jevBatch.text.length > 0
@@ -286,6 +314,7 @@ export async function registerReviewGuard(
       settings,
       notes: jevNotes,
       signals,
+      maxPasses,
     });
     if (decision === undefined) {
       return;
@@ -316,13 +345,15 @@ function reviewDecision({
   settings,
   notes,
   signals,
+  maxPasses,
 }: {
   readonly state: ReviewState;
   readonly settings: SideroomSettings;
   readonly notes: readonly string[];
   readonly signals: ReviewSignals;
+  readonly maxPasses: number;
 }): { readonly steer: string; readonly isCodeReview: boolean } | undefined {
-  const steer = pendingReviewSteer(state, settings.review.maxPasses, notes);
+  const steer = pendingReviewSteer(state, maxPasses, notes);
   if (steer === undefined) {
     return undefined;
   }

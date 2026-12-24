@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { ALL_RULE_IDS, type RuleId } from '../extensions/rules/catalog.ts';
 import { isMissingFile } from './read-file.ts';
 
 export const SIDEROOM_CONFIG_FILE = 'sideroom.json';
@@ -16,12 +17,28 @@ export const GUIDELINES_SESSION_TTL = 0;
 const DEFAULT_NON_TRIVIAL_SOURCE_LINES = 15;
 const DEFAULT_UNREVIEWED_DIFF_LINES = 80;
 const DEFAULT_UNREVIEWED_DIFF_FILES = 3;
+const SUBAGENT_REVIEW_MODES: readonly SubagentReviewMode[] = [
+  'off',
+  'once',
+  'inherit',
+];
 
 const OWNER_ONLY_FILE_MODE = 0o600;
 const OWNER_ONLY_DIRECTORY_MODE = 0o700;
 
+export type SubagentReviewMode = 'off' | 'once' | 'inherit';
+
 export interface GuidelinesSettings {
   readonly ttlTurns: number;
+  readonly gateUnrecognized: boolean;
+}
+
+export interface RulesSettings {
+  readonly blocking: readonly RuleId[];
+  readonly notes: readonly RuleId[];
+  readonly hints: readonly RuleId[];
+  readonly degradeAfter: number;
+  readonly resetAfter: number;
 }
 
 export interface ReviewSettings {
@@ -30,6 +47,7 @@ export interface ReviewSettings {
   readonly nonTrivialSourceLines: number;
   readonly unreviewedDiffLines: number;
   readonly unreviewedDiffFiles: number;
+  readonly subagents: SubagentReviewMode;
 }
 
 export interface JevSettings {
@@ -42,6 +60,8 @@ export interface JevSettings {
   readonly maxRelatedFiles: number;
   readonly scanForConsumers: boolean;
   readonly reviewQuestions: boolean;
+  readonly reviewWorkflows: boolean;
+  readonly reviewPlans: boolean;
   readonly concurrency: number;
   readonly calibrate: boolean;
 }
@@ -49,6 +69,7 @@ export interface JevSettings {
 export interface SideroomSettings {
   readonly guidelines: GuidelinesSettings;
   readonly review: ReviewSettings;
+  readonly rules: RulesSettings;
   readonly jev: JevSettings;
 }
 
@@ -57,9 +78,66 @@ export interface NormalizedSideroomSettings {
   readonly warnings: readonly string[];
 }
 
+export interface SideroomConfigResult {
+  readonly settings: SideroomSettings;
+  readonly warnings: readonly string[];
+}
+
+const DEFAULT_RULE_BLOCKING: readonly RuleId[] = [
+  'braced-conditionals',
+  'explicit-any',
+  'explicit-error-handling',
+];
+const DEFAULT_RULE_NOTES: readonly RuleId[] = [
+  'comments',
+  'debug-artifacts',
+  'suppressed-type-errors',
+  'focused-tests',
+];
+const DEFAULT_RULE_HINTS: readonly RuleId[] = ['clear-names'];
+const DEFAULT_RULE_DEGRADE_AFTER = 3;
+const DEFAULT_RULE_RESET_AFTER = 5;
+
+const TOP_LEVEL_KEYS: readonly string[] = [
+  'guidelines',
+  'review',
+  'rules',
+  'jev',
+  'jevApiKey',
+];
+
+const SECTION_KEYS = {
+  guidelines: ['ttlTurns', 'gateUnrecognized'],
+  review: [
+    'maxPasses',
+    'skipWhenVerified',
+    'nonTrivialSourceLines',
+    'unreviewedDiffLines',
+    'unreviewedDiffFiles',
+    'subagents',
+  ],
+  rules: ['blocking', 'notes', 'hints', 'degradeAfter', 'resetAfter'],
+  jev: [
+    'endpoint',
+    'model',
+    'cutoff',
+    'gate',
+    'maxNotes',
+    'timeoutMs',
+    'maxRelatedFiles',
+    'scanForConsumers',
+    'reviewQuestions',
+    'reviewWorkflows',
+    'reviewPlans',
+    'concurrency',
+    'calibrate',
+  ],
+} as const;
+
 export const DEFAULT_SIDEROOM_SETTINGS: SideroomSettings = {
   guidelines: {
     ttlTurns: GUIDELINES_SESSION_TTL,
+    gateUnrecognized: false,
   },
   review: {
     maxPasses: 2,
@@ -67,6 +145,14 @@ export const DEFAULT_SIDEROOM_SETTINGS: SideroomSettings = {
     nonTrivialSourceLines: DEFAULT_NON_TRIVIAL_SOURCE_LINES,
     unreviewedDiffLines: DEFAULT_UNREVIEWED_DIFF_LINES,
     unreviewedDiffFiles: DEFAULT_UNREVIEWED_DIFF_FILES,
+    subagents: 'once',
+  },
+  rules: {
+    blocking: DEFAULT_RULE_BLOCKING,
+    notes: DEFAULT_RULE_NOTES,
+    hints: DEFAULT_RULE_HINTS,
+    degradeAfter: DEFAULT_RULE_DEGRADE_AFTER,
+    resetAfter: DEFAULT_RULE_RESET_AFTER,
   },
   jev: {
     endpoint: DEFAULT_JEV_ENDPOINT,
@@ -78,6 +164,8 @@ export const DEFAULT_SIDEROOM_SETTINGS: SideroomSettings = {
     maxRelatedFiles: DEFAULT_JEV_MAX_RELATED_FILES,
     scanForConsumers: false,
     reviewQuestions: false,
+    reviewWorkflows: true,
+    reviewPlans: true,
     concurrency: DEFAULT_JEV_CONCURRENCY,
     calibrate: false,
   },
@@ -123,13 +211,97 @@ export function updateRawConfigObject(
   });
 }
 
-export function loadSideroomSettings(configPath: string): SideroomSettings {
-  try {
-    const raw = readRawConfigObject(configPath);
-    return normalizeSideroomSettings(raw).settings;
-  } catch {
-    return DEFAULT_SIDEROOM_SETTINGS;
+export function loadSideroomConfig(
+  configPath: string,
+  overrides?: unknown,
+): SideroomConfigResult {
+  const warnings: string[] = [];
+  const fileRaw = readConfigFileObject(configPath, warnings);
+  const overrideRaw = readOverrideObject(overrides, warnings);
+  const merged = mergeConfigObjects(fileRaw, overrideRaw);
+  const normalized = normalizeSideroomSettings(merged);
+  warnings.push(...normalized.warnings);
+  return { settings: normalized.settings, warnings };
+}
+
+export function loadSideroomSettings(
+  configPath: string,
+  overrides?: unknown,
+): SideroomSettings {
+  return loadSideroomConfig(configPath, overrides).settings;
+}
+
+function readConfigFileObject(
+  configPath: string,
+  warnings: string[],
+): Record<string, unknown> | undefined {
+  if (!existsSync(configPath)) {
+    return undefined;
   }
+  let raw: string;
+  try {
+    raw = readFileSync(configPath, 'utf8');
+  } catch (error) {
+    warnings.push(`Cannot read sideroom.json: ${errorMessage(error)}`);
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      warnings.push('sideroom.json is not valid JSON');
+      return undefined;
+    }
+    throw error;
+  }
+  if (!isRecord(parsed)) {
+    warnings.push('sideroom.json root must be a JSON object');
+    return undefined;
+  }
+  return parsed;
+}
+
+function readOverrideObject(
+  overrides: unknown,
+  warnings: string[],
+): Record<string, unknown> | undefined {
+  if (overrides === undefined || overrides === null) {
+    return undefined;
+  }
+  if (!isRecord(overrides)) {
+    warnings.push('Plugin options must be a JSON object');
+    return undefined;
+  }
+  if (Object.keys(overrides).length === 0) {
+    return undefined;
+  }
+  return overrides;
+}
+
+function mergeConfigObjects(
+  base: Record<string, unknown> | undefined,
+  overrides: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (base === undefined) {
+    return overrides;
+  }
+  if (overrides === undefined) {
+    return base;
+  }
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(overrides)) {
+    const existing = merged[key];
+    merged[key] =
+      isRecord(existing) && isRecord(value)
+        ? { ...existing, ...value }
+        : value;
+  }
+  return merged;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function normalizeSideroomSettings(
@@ -143,10 +315,21 @@ export function normalizeSideroomSettings(
     warnings.push('sideroom.json root must be a JSON object');
     return { settings: DEFAULT_SIDEROOM_SETTINGS, warnings };
   }
+  warnUnknownKeys(raw, TOP_LEVEL_KEYS, 'sideroom.json', warnings);
 
   const guidelinesSection = readSection(raw, 'guidelines', warnings);
   const reviewSection = readSection(raw, 'review', warnings);
+  const rulesSection = readSection(raw, 'rules', warnings);
   const jevSection = readSection(raw, 'jev', warnings);
+  for (const sectionName of Object.keys(SECTION_KEYS) as Array<
+    keyof typeof SECTION_KEYS
+  >) {
+    const section = raw[sectionName];
+    if (isRecord(section)) {
+      warnUnknownKeys(section, SECTION_KEYS[sectionName], sectionName, warnings);
+    }
+  }
+  const ruleBuckets = readRuleBuckets(rulesSection, warnings);
 
   const settings: SideroomSettings = {
     guidelines: {
@@ -155,6 +338,13 @@ export function normalizeSideroomSettings(
         path: 'guidelines.ttlTurns',
         key: 'ttlTurns',
         fallback: DEFAULT_SIDEROOM_SETTINGS.guidelines.ttlTurns,
+        warnings,
+      }),
+      gateUnrecognized: readBoolean({
+        section: guidelinesSection,
+        path: 'guidelines.gateUnrecognized',
+        key: 'gateUnrecognized',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.guidelines.gateUnrecognized,
         warnings,
       }),
     },
@@ -192,6 +382,33 @@ export function normalizeSideroomSettings(
         path: 'review.unreviewedDiffFiles',
         key: 'unreviewedDiffFiles',
         fallback: DEFAULT_SIDEROOM_SETTINGS.review.unreviewedDiffFiles,
+        warnings,
+      }),
+      subagents: readChoice({
+        section: reviewSection,
+        path: 'review.subagents',
+        key: 'subagents',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.review.subagents,
+        warnings,
+        allowed: SUBAGENT_REVIEW_MODES,
+      }),
+    },
+    rules: {
+      blocking: ruleBuckets.blocking,
+      notes: ruleBuckets.notes,
+      hints: ruleBuckets.hints,
+      degradeAfter: readPositiveInt({
+        section: rulesSection,
+        path: 'rules.degradeAfter',
+        key: 'degradeAfter',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.rules.degradeAfter,
+        warnings,
+      }),
+      resetAfter: readPositiveInt({
+        section: rulesSection,
+        path: 'rules.resetAfter',
+        key: 'resetAfter',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.rules.resetAfter,
         warnings,
       }),
     },
@@ -266,6 +483,20 @@ export function normalizeSideroomSettings(
         fallback: DEFAULT_SIDEROOM_SETTINGS.jev.reviewQuestions,
         warnings,
       }),
+      reviewWorkflows: readBoolean({
+        section: jevSection,
+        path: 'jev.reviewWorkflows',
+        key: 'reviewWorkflows',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.jev.reviewWorkflows,
+        warnings,
+      }),
+      reviewPlans: readBoolean({
+        section: jevSection,
+        path: 'jev.reviewPlans',
+        key: 'reviewPlans',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.jev.reviewPlans,
+        warnings,
+      }),
       concurrency: readIntBetween({
         section: jevSection,
         path: 'jev.concurrency',
@@ -338,6 +569,123 @@ function readBoolean({
     return fallback;
   }
   return candidate;
+}
+
+function warnUnknownKeys(
+  record: Record<string, unknown>,
+  allowed: readonly string[],
+  scope: string,
+  warnings: string[],
+): void {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) {
+      warnings.push(`Unknown ${scope} key: ${key}`);
+    }
+  }
+}
+
+function readRuleBuckets(
+  section: Record<string, unknown>,
+  warnings: string[],
+): Pick<RulesSettings, 'blocking' | 'notes' | 'hints'> {
+  const blocking = readRuleList({
+    section,
+    key: 'blocking',
+    path: 'rules.blocking',
+    fallback: DEFAULT_SIDEROOM_SETTINGS.rules.blocking,
+    warnings,
+  });
+  const rawNotes = readRuleList({
+    section,
+    key: 'notes',
+    path: 'rules.notes',
+    fallback: DEFAULT_SIDEROOM_SETTINGS.rules.notes,
+    warnings,
+  });
+  const rawHints = readRuleList({
+    section,
+    key: 'hints',
+    path: 'rules.hints',
+    fallback: DEFAULT_SIDEROOM_SETTINGS.rules.hints,
+    warnings,
+  });
+  const assigned = new Set<RuleId>(blocking);
+  const notes = rawNotes.filter((ruleId) => {
+    if (assigned.has(ruleId)) {
+      warnings.push(
+        `Rule "${ruleId}" is listed in more than one rules bucket; keeping the first assignment`,
+      );
+      return false;
+    }
+    assigned.add(ruleId);
+    return true;
+  });
+  const hints = rawHints.filter((ruleId) => {
+    if (assigned.has(ruleId)) {
+      warnings.push(
+        `Rule "${ruleId}" is listed in more than one rules bucket; keeping the first assignment`,
+      );
+      return false;
+    }
+    assigned.add(ruleId);
+    return true;
+  });
+  return { blocking, notes, hints };
+}
+
+function readRuleList({
+  section,
+  key,
+  path,
+  fallback,
+  warnings,
+}: FieldSpec<readonly RuleId[]>): readonly RuleId[] {
+  const candidate = section[key];
+  if (candidate === undefined) {
+    return fallback;
+  }
+  if (!Array.isArray(candidate)) {
+    warnings.push(`${path} must be a list of rule ids`);
+    return fallback;
+  }
+  const values: RuleId[] = [];
+  for (const entry of candidate) {
+    if (typeof entry !== 'string' || !isRuleId(entry)) {
+      warnings.push(`${path} contains an unknown rule: ${String(entry)}`);
+      return fallback;
+    }
+    if (!values.includes(entry)) {
+      values.push(entry);
+    }
+  }
+  return values;
+}
+
+function isRuleId(value: string): value is RuleId {
+  return (ALL_RULE_IDS as readonly string[]).includes(value);
+}
+
+interface ChoiceSpec<T extends string> extends FieldSpec<T> {
+  readonly allowed: readonly T[];
+}
+
+function readChoice<T extends string>({
+  section,
+  key,
+  path,
+  fallback,
+  warnings,
+  allowed,
+}: ChoiceSpec<T>): T {
+  const candidate = section[key];
+  if (candidate === undefined) {
+    return fallback;
+  }
+  if (typeof candidate !== 'string' || !allowed.includes(candidate as T)) {
+    warnings.push(`${path} must be one of: ${allowed.join(', ')}`);
+    return fallback;
+  }
+  return candidate as T;
 }
 
 function readPositiveInt({

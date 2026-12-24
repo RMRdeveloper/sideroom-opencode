@@ -13,21 +13,24 @@ describe('ask extension (OpenCode v2)', () => {
       onAskResolved: () => {},
     });
 
-    const result = await host.invokeTool(TOOL_NAME, {
-      questions: [
-        {
-          id: 'db',
-          label: 'Database',
-          prompt: 'Which database should store sessions?',
-          options: [
-            { value: 'sqlite', label: 'SQLite' },
-            { value: 'postgres', label: 'PostgreSQL' },
+    await assert.rejects(
+      () =>
+        host.invokeTool(TOOL_NAME, {
+          questions: [
+            {
+              id: 'db',
+              label: 'Database',
+              prompt: 'Which database should store sessions?',
+              options: [
+                { value: 'sqlite', label: 'SQLite' },
+                { value: 'postgres', label: 'PostgreSQL' },
+              ],
+              recommendationIndex: 0,
+            },
           ],
-          recommendationIndex: 0,
-        },
-      ],
-    });
-    assert.equal(result.content, UI_UNAVAILABLE);
+        }),
+      { message: UI_UNAVAILABLE },
+    );
   });
 
   it('delivers questionnaire to TUI and resolves with formatted answers and note', async () => {
@@ -105,19 +108,22 @@ describe('ask extension (OpenCode v2)', () => {
       onAskResolved: () => {},
     });
 
-    const result = await host.invokeTool(TOOL_NAME, {
-      questions: [
-        {
-          id: 'q1',
-          prompt: 'Pick one',
-          options: [
-            { value: 'a', label: 'A' },
-            { value: 'b', label: 'B' },
+    await assert.rejects(
+      () =>
+        host.invokeTool(TOOL_NAME, {
+          questions: [
+            {
+              id: 'q1',
+              prompt: 'Pick one',
+              options: [
+                { value: 'a', label: 'A' },
+                { value: 'b', label: 'B' },
+              ],
+            },
           ],
-        },
-      ],
-    });
+        }),
+      /recommendationIndex/,
+    );
     assert.equal(prompted, false);
-    assert.match(String(result.content), /recommendationIndex/);
   });
 });

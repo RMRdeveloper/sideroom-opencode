@@ -61,4 +61,26 @@ describe('createTuiPresence', () => {
     presence.clear();
     assert.equal(presence.isAttached(), false);
   });
+
+  it('only shows a dialog for the session currently visible in the TUI', () => {
+    let now = 1_000;
+    const presence = createTuiPresence({ now: () => now, ttlMs: 5_000 });
+    presence.attach('tui_1', 'ses_active');
+    assert.equal(presence.canShow('ses_active'), true);
+    assert.equal(presence.canShow('ses_other'), false);
+    assert.equal(presence.canShow('ses_subagent'), false);
+
+    now = 2_000;
+    presence.attach('tui_1', 'ses_other');
+    assert.equal(presence.canShow('ses_active'), false);
+    assert.equal(presence.canShow('ses_other'), true);
+  });
+
+  it('can show any session when a client has no active session route', () => {
+    const presence = createTuiPresence({ now: () => 1_000 });
+    presence.attach('tui_1');
+    assert.equal(presence.canShow('ses_any'), true);
+    presence.attach('tui_2', 'ses_other');
+    assert.equal(presence.canShow('ses_any'), true);
+  });
 });

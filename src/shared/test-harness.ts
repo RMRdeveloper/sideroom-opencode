@@ -21,6 +21,12 @@ export interface EmittedRpcEvent {
   readonly data: unknown;
 }
 
+export interface FakeCommand {
+  readonly name: string;
+  readonly description?: string;
+  readonly execute: (input: unknown) => Promise<void>;
+}
+
 export interface FakeOpenCodeHost {
   readonly ctx: Plugin.Context;
   readonly tools: Map<string, PromiseToolInfo>;
@@ -52,11 +58,26 @@ export interface FakeOpenCodeHost {
     method: string,
     input?: unknown,
   ) => Promise<unknown>;
+  readonly commands: Map<string, FakeCommand>;
+  readonly invokeCommand: (
+    name: string,
+    input: { readonly sessionID: string; readonly text: string },
+  ) => Promise<void>;
+  readonly emitHostEvent: (type: string, data?: unknown) => void;
+  readonly flushEvents: () => Promise<void>;
+  readonly setSessionParent: (sessionID: string, parentID: string) => void;
+  readonly setSessionContext: (
+    sessionID: string,
+    messages: readonly unknown[],
+  ) => void;
   readonly reloadSkills: () => Promise<void>;
   readonly reloadTools: () => Promise<void>;
 }
 
-export function createFakeOpenCodeHost(directory: string): FakeOpenCodeHost {
+export function createFakeOpenCodeHost(
+  directory: string,
+  options: Record<string, unknown> = {},
+): FakeOpenCodeHost {
   const sessionHooks = new Map<string, HookHandler<unknown>[]>();
   const toolBeforeHooks: HookHandler<ToolHooks['execute.before']>[] = [];
   const toolAfterHooks: HookHandler<ToolHooks['execute.after']>[] = [];
@@ -71,6 +92,99 @@ export function createFakeOpenCodeHost(directory: string): FakeOpenCodeHost {
     Record<string, (input: unknown, ctx: unknown) => Promise<unknown>>
   >();
   const rpcEvents: EmittedRpcEvent[] = [];
+  const commands = new Map<string, FakeCommand>();
+  const sessionParents = new Map<string, string>();
+  const sessionContexts = new Map<string, readonly unknown[]>();
+  interface HostEventSubscription {
+    readonly types: ReadonlySet<string> | undefined;
+    readonly queue: Array<{ readonly type: string; readonly data: unknown }>;
+    readonly waiters: Array<
+      (
+        result: IteratorResult<{ readonly type: string; readonly data: unknown }>,
+      ) => void
+    >;
+    closed: boolean;
+  }
+  const hostSubscribers = new Set<HostEventSubscription>();
+  const closeSubscription = (subscription: HostEventSubscription): void => {
+    if (subscription.closed) {
+      return;
+    }
+    subscription.closed = true;
+    hostSubscribers.delete(subscription);
+    for (const waiter of subscription.waiters.splice(0)) {
+      waiter({ value: undefined, done: true });
+    }
+  };
+  const makeHostSubscription = (options?: {
+    readonly types?: ReadonlyArray<string>;
+    readonly signal?: AbortSignal;
+  }) => {
+    const subscription: HostEventSubscription = {
+      types: options?.types === undefined ? undefined : new Set(options.types),
+      queue: [],
+      waiters: [],
+      closed: false,
+    };
+    hostSubscribers.add(subscription);
+    options?.signal?.addEventListener(
+      'abort',
+      () => {
+        closeSubscription(subscription);
+      },
+      { once: true },
+    );
+    return {
+      [Symbol.asyncIterator](): AsyncIterator<{
+        readonly type: string;
+        readonly data: unknown;
+      }> {
+        return {
+          next() {
+            const queued = subscription.queue.shift();
+            if (queued !== undefined) {
+              return Promise.resolve({ value: queued, done: false as const });
+            }
+            if (subscription.closed) {
+              return Promise.resolve({ value: undefined, done: true as const });
+            }
+            return new Promise((resolve) => {
+              subscription.waiters.push(resolve);
+            });
+          },
+          return() {
+            closeSubscription(subscription);
+            return Promise.resolve({ value: undefined, done: true as const });
+          },
+        };
+      },
+    };
+  };
+  const emitHostEvent = (type: string, data?: unknown): void => {
+    const event = { type, data: data ?? {} };
+    for (const subscription of hostSubscribers) {
+      if (subscription.closed) {
+        continue;
+      }
+      if (
+        subscription.types !== undefined
+        && !subscription.types.has(type)
+      ) {
+        continue;
+      }
+      const waiter = subscription.waiters.shift();
+      if (waiter !== undefined) {
+        waiter({ value: event, done: false });
+      } else {
+        subscription.queue.push(event);
+      }
+    }
+  };
+  const flushEvents = async (): Promise<void> => {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  };
 
   const makeToolEditor = () => ({
     list: () =>
@@ -141,7 +255,7 @@ export function createFakeOpenCodeHost(directory: string): FakeOpenCodeHost {
         canonical: directory,
       },
     },
-    options: {},
+    options,
     storage: {
       get: async (key: string) => storage.get(key),
       set: async (key: string, value: unknown) => {
@@ -156,6 +270,23 @@ export function createFakeOpenCodeHost(directory: string): FakeOpenCodeHost {
           .map(([key, value]) => ({ key, value: structuredClone(value) }));
         return { entries };
       },
+    },
+    event: {
+      subscribe: (options?: {
+        readonly types?: ReadonlyArray<string>;
+        readonly signal?: AbortSignal;
+      }) => makeHostSubscription(options),
+    },
+    command: {
+      transform: async (callback: (editor: unknown) => void) => {
+        callback({
+          add: (definition: FakeCommand) => {
+            commands.set(definition.name, definition);
+          },
+        });
+        return { dispose: disposeNoop };
+      },
+      list: async () => [...commands.values()],
     },
     skill: {
       list: async () => [...skills.values()],
@@ -199,10 +330,17 @@ export function createFakeOpenCodeHost(directory: string): FakeOpenCodeHost {
         syntheticCalls.push(input);
         return { id: `syn_${String(syntheticCalls.length)}` };
       },
-      get: async ({ sessionID }: { sessionID: string }) => ({
-        id: sessionID,
-        title: `Session ${sessionID}`,
-      }),
+      get: async ({ sessionID }: { sessionID: string }) => {
+        const parentID = sessionParents.get(sessionID);
+        return {
+          id: sessionID,
+          title: `Session ${sessionID}`,
+          ...(parentID === undefined ? {} : { parentID }),
+        };
+      },
+      context: async ({ sessionID }: { sessionID: string }) => {
+        return sessionContexts.get(sessionID) ?? [];
+      },
     },
     rpc: Object.assign(
       () => {
@@ -340,6 +478,26 @@ export function createFakeOpenCodeHost(directory: string): FakeOpenCodeHost {
     runIdle,
     invokeTool,
     invokeRpc,
+    commands,
+    invokeCommand: async (name, input) => {
+      const command = commands.get(name);
+      if (command === undefined) {
+        throw new Error(`Command not registered: ${name}`);
+      }
+      await command.execute({
+        sessionID: input.sessionID,
+        prompt: { text: input.text },
+        delivery: 'steer',
+      });
+    },
+    emitHostEvent,
+    flushEvents,
+    setSessionParent(sessionID: string, parentID: string) {
+      sessionParents.set(sessionID, parentID);
+    },
+    setSessionContext(sessionID: string, messages: readonly unknown[]) {
+      sessionContexts.set(sessionID, messages);
+    },
     reloadSkills,
     reloadTools,
   };

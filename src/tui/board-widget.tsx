@@ -8,7 +8,6 @@ import {
   fileHref,
   formatCompactBoard,
   formatCompactFiles,
-  formatVisualWidgetLine,
   modifiedFileColor,
 } from './view-models.ts';
 
@@ -16,8 +15,6 @@ export interface ComposerTopWidgetProps {
   readonly theme: ResolvedTheme;
   readonly files: () => readonly ModifiedFile[];
   readonly cwd: () => string;
-  readonly visualPendingCount: () => number;
-  readonly visualConnected: () => boolean;
 }
 
 export interface SidebarBoardProps {
@@ -100,12 +97,7 @@ export function SidebarBoard(props: SidebarBoardProps) {
 
 export function ComposerTopWidget(props: ComposerTopWidgetProps) {
   const files = createMemo(() => formatCompactFiles(props.cwd(), props.files()));
-  const visualLine = createMemo(() =>
-    formatVisualWidgetLine(props.visualPendingCount(), props.visualConnected()),
-  );
-  const hasAny = createMemo(
-    () => files().visible.length > 0 || visualLine() !== undefined,
-  );
+  const hasAny = createMemo(() => files().visible.length > 0);
 
   return (
     <Show when={hasAny()}>
@@ -140,12 +132,6 @@ export function ComposerTopWidget(props: ComposerTopWidgetProps) {
             <Show when={files().overflowHint !== undefined}>
               <text fg={props.theme.text.faint}>{files().overflowHint}</text>
             </Show>
-          </box>
-        </Show>
-
-        <Show when={visualLine() !== undefined}>
-          <box marginTop={files().visible.length > 0 ? 1 : 0}>
-            <text fg={props.theme.text.feedback.info.base}>{visualLine()}</text>
           </box>
         </Show>
       </box>

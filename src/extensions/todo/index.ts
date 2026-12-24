@@ -1,5 +1,7 @@
 import type { Plugin } from '@opencode/plugin';
 import { isFileMutationTool } from '../../shared/opencode-tools.ts';
+import { completedToolCalls } from '../../shared/session-history.ts';
+import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { appendSystemPartIfMissing } from '../../shared/system-prompt.ts';
 import { TOOL_TEXT_VOICE_NOTE } from '../../shared/voice-text.ts';
@@ -10,6 +12,7 @@ import {
   prepareTodoArguments,
   TODO_ACTION,
   TODO_STATUS,
+  type TodoAction,
   type TodoItem,
   TOOL_NAME,
   UI_UNAVAILABLE,
@@ -92,7 +95,9 @@ export interface TodoController {
 }
 
 export interface RegisterTodoOptions {
-  readonly isInteractive: () => boolean;
+  readonly isInteractive: (sessionID: string) => boolean | Promise<boolean>;
+  readonly sessionEvents?: SessionEvents;
+  readonly isSessionRunning?: (sessionID: string) => boolean;
   readonly onBoardUpdated: (payload: {
     readonly sessionID: string;
     readonly items: readonly TodoItem[];
@@ -148,6 +153,13 @@ export async function registerTodo(
     options.onBoardUpdated({ sessionID, items });
   };
 
+  const reconstructItems = async (sessionID: string): Promise<void> => {
+    const messages = await ctx.session.context({
+      sessionID: sessionID as never,
+    });
+    await commit(sessionID, itemsFromHistory(messages));
+  };
+
   await ctx.tool.transform((editor) => {
     editor.add({
       name: TOOL_NAME,
@@ -158,38 +170,29 @@ export async function registerTodo(
         const prepared = prepareTodoArguments(rawInput);
         const parsed = parseTodoParams(prepared);
         if (!parsed.ok) {
-          return {
-            content: parsed.message,
-            metadata: { error: parsed.message },
-          };
+          throw new Error(parsed.message);
         }
-        if (
-          parsed.params.action === TODO_ACTION.propose &&
-          !options.isInteractive()
-        ) {
-          return {
-            content: UI_UNAVAILABLE,
-            metadata: { error: UI_UNAVAILABLE },
-          };
+        if (parsed.params.action === TODO_ACTION.propose) {
+          const interactiveResult = options.isInteractive(toolCtx.sessionID);
+          const interactive =
+            typeof interactiveResult === 'boolean'
+              ? interactiveResult
+              : await interactiveResult;
+          if (!interactive) {
+            throw new Error(UI_UNAVAILABLE);
+          }
         }
 
         const state = await ensureLoaded(toolCtx.sessionID);
         const applied = applyTodoParams(state.items, parsed.params);
         if (!applied.ok) {
-          return {
-            content: applied.message,
-            metadata: { error: applied.message },
-          };
+          throw new Error(applied.message);
         }
 
         await commit(toolCtx.sessionID, applied.items);
-        const completedCount = applied.items.filter(
-          (item) => item.status === TODO_STATUS.completed,
-        ).length;
-        const summary = `Board updated (${String(completedCount)}/${String(applied.items.length)} completed).`;
         return {
-          content: summary,
-          metadata: { items: applied.items },
+          content: successMessage(parsed.params.action, applied.items),
+          metadata: { action: parsed.params.action, items: applied.items },
         };
       },
     });
@@ -200,6 +203,9 @@ export async function registerTodo(
   });
 
   await ctx.session.hook('prompt', (event) => {
+    if (options.isSessionRunning?.(event.sessionID) === true) {
+      return;
+    }
     const state = sessions.get(event.sessionID);
     state.remindedThisTurn = false;
   });
@@ -218,10 +224,24 @@ export async function registerTodo(
     event.messages.push({ text: block });
   });
 
-  await ctx.session.hook('compaction', (event) => {
-    const state = sessions.get(event.sessionID);
-    state.lastSentBlock = undefined;
+  const reconstructEvent = async (event: {
+    readonly sessionID: string | undefined;
+  }): Promise<void> => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    await reconstructItems(event.sessionID);
+  };
+
+  options.sessionEvents?.on('session.compaction.ended', (event) => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    sessions.get(event.sessionID).lastSentBlock = undefined;
   });
+  options.sessionEvents?.on('session.forked', reconstructEvent);
+  options.sessionEvents?.on('session.revert.committed', reconstructEvent);
+  options.sessionEvents?.on('session.revert.cleared', reconstructEvent);
 
   await ctx.tool.hook('execute.after', async (event) => {
     if (event.status !== 'completed' || !isFileMutationTool(event.tool)) {
@@ -231,8 +251,15 @@ export async function registerTodo(
     if (state.remindedThisTurn) {
       return;
     }
-    if (state.items.length === 0 && !options.isInteractive()) {
-      return;
+    if (state.items.length === 0) {
+      const interactiveResult = options.isInteractive(event.sessionID);
+      const interactive =
+        typeof interactiveResult === 'boolean'
+          ? interactiveResult
+          : await interactiveResult;
+      if (!interactive) {
+        return;
+      }
     }
     if (
       state.items.length > 0 &&
@@ -268,6 +295,46 @@ export async function registerTodo(
   };
 }
 
+function itemsFromHistory(messages: readonly unknown[]): readonly TodoItem[] {
+  let items: readonly TodoItem[] = [];
+  for (const call of completedToolCalls(messages)) {
+    if (call.name !== TOOL_NAME) {
+      continue;
+    }
+    const metadataItems = call.metadata?.items;
+    if (Array.isArray(metadataItems)) {
+      const parsedItems = readStoredItems(metadataItems);
+      if (parsedItems !== undefined) {
+        items = parsedItems;
+        continue;
+      }
+    }
+    const parsed = parseTodoParams(prepareTodoArguments(call.input));
+    if (!parsed.ok) {
+      continue;
+    }
+    const applied = applyTodoParams(items, parsed.params);
+    if (applied.ok) {
+      items = applied.items;
+    }
+  }
+  return items;
+}
+
+function successMessage(action: TodoAction, items: readonly TodoItem[]): string {
+  if (action === TODO_ACTION.propose) {
+    if (items.length === 0) {
+      return 'Board cleared: no items left.';
+    }
+    return `Board proposed: ${itemCountLabel(items.length)}.`;
+  }
+  return `Board updated: ${itemCountLabel(items.length)}.`;
+}
+
+function itemCountLabel(count: number): string {
+  return `${String(count)} item${count === 1 ? '' : 's'}`;
+}
+
 function readStoredItems(raw: unknown[]): readonly TodoItem[] | undefined {
   const validStatuses = new Set<string>(Object.values(TODO_STATUS));
   const items: TodoItem[] = [];
@@ -277,10 +344,10 @@ function readStoredItems(raw: unknown[]): readonly TodoItem[] | undefined {
     }
     const record = entry as Record<string, unknown>;
     if (
-      typeof record.id !== 'string' ||
-      typeof record.content !== 'string' ||
-      typeof record.status !== 'string' ||
-      !validStatuses.has(record.status)
+      typeof record.id !== 'string'
+      || typeof record.content !== 'string'
+      || typeof record.status !== 'string'
+      || !validStatuses.has(record.status)
     ) {
       return undefined;
     }

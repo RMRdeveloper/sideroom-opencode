@@ -4,11 +4,11 @@ import { createFakeOpenCodeHost } from '../../shared/test-harness.ts';
 import { registerPackagedSkills } from './index.ts';
 
 describe('skills-pack extension', () => {
-  it('registers all 12 packaged Sideroom skills with autoinvoke flags respected', async () => {
+  it('registers all 11 packaged Sideroom skills with autoinvoke flags respected', async () => {
     const host = createFakeOpenCodeHost('/tmp/project');
     await registerPackagedSkills(host.ctx);
 
-    assert.equal(host.skills.size, 12);
+    assert.equal(host.skills.size, 11);
     const guidelines = host.skills.get('sideroom-guidelines');
     assert.ok(guidelines !== undefined);
     assert.equal(guidelines.autoinvoke, false);

@@ -4,6 +4,13 @@ import {
   addedLinesWithPositions,
 } from '../../shared/added-lines.ts';
 import type { OpenRuleNotes, RulesStatus, SideroomBus } from '../../shared/bus.ts';
+import {
+  DEFAULT_SIDEROOM_SETTINGS,
+  loadSideroomSettings,
+  sideroomConfigPath,
+  type RulesSettings,
+  type SideroomSettings,
+} from '../../shared/config.ts';
 import { resolveFileToolPath } from '../../shared/file-path.ts';
 import { languageForPath } from '../../shared/language.ts';
 import {
@@ -13,13 +20,16 @@ import {
   isFileMutationTool,
   type MutationOperation,
 } from '../../shared/opencode-tools.ts';
+import { resolveSideroomConfigDir } from '../../shared/paths.ts';
 import { readFileIfExists } from '../../shared/read-file.ts';
+import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { isTestPath } from '../../shared/source-path.ts';
 import {
+  ALL_RULE_IDS,
   RULE_LABEL,
-  RULE_SEVERITY,
   type RuleId,
+  type RuleSeverity,
   SEVERITY,
 } from './catalog.ts';
 import { evaluateContextualChange } from './checks.ts';
@@ -28,10 +38,6 @@ import {
   formatWarnings,
   type RuleViolation,
 } from './model.ts';
-
-const BLOCK_DEGRADE_AFTER = 3;
-const CLEAN_RESET_AFTER = 5;
-const ALL_RULE_IDS = Object.keys(RULE_SEVERITY) as RuleId[];
 
 interface RuleBreakerCounter {
   blocks: number;
@@ -97,22 +103,28 @@ export interface RulesDecision {
 export function decideRules(
   state: RulesState,
   violations: readonly RuleViolation[],
+  settings: RulesSettings = DEFAULT_SIDEROOM_SETTINGS.rules,
 ): RulesDecision {
   const blocking: RuleViolation[] = [];
   const warnings: RuleViolation[] = [];
   const degradedRules = new Set<RuleId>();
 
   for (const item of violations) {
-    if (item.severity === SEVERITY.block) {
-      if (isDegraded(state, item.ruleId)) {
-        warnings.push(item);
+    const severity = severityFor(settings, item.ruleId);
+    if (severity === undefined) {
+      continue;
+    }
+    const violation: RuleViolation = { ...item, severity };
+    if (severity === SEVERITY.block) {
+      if (isDegraded(state, item.ruleId, settings.degradeAfter)) {
+        warnings.push(violation);
         degradedRules.add(item.ruleId);
       } else {
-        blocking.push(item);
+        blocking.push(violation);
       }
       continue;
     }
-    warnings.push(item);
+    warnings.push(violation);
   }
 
   return {
@@ -123,10 +135,36 @@ export function decideRules(
   };
 }
 
+function severityFor(
+  settings: RulesSettings,
+  ruleId: RuleId,
+): RuleSeverity | undefined {
+  if (settings.blocking.includes(ruleId)) {
+    return SEVERITY.block;
+  }
+  if (settings.notes.includes(ruleId)) {
+    return SEVERITY.warn;
+  }
+  if (settings.hints.includes(ruleId)) {
+    return SEVERITY.hint;
+  }
+  return undefined;
+}
+
+export interface RulesGuardOptions {
+  readonly sessionEvents?: SessionEvents;
+  readonly isSessionRunning?: (sessionID: string) => boolean;
+  readonly loadSettings?: () => SideroomSettings;
+}
+
 export async function registerRulesGuard(
   ctx: Plugin.Context,
   bus: SideroomBus,
+  options: RulesGuardOptions = {},
 ): Promise<void> {
+  const configPath = sideroomConfigPath(resolveSideroomConfigDir());
+  const readSettings =
+    options.loadSettings ?? (() => loadSideroomSettings(configPath, ctx.options));
   const sessions = createSessionRegistry(createRulesState);
 
   bus.registerRulesStatusProvider((sessionID) =>
@@ -134,10 +172,16 @@ export async function registerRulesGuard(
   );
 
   await ctx.session.hook('prompt', (event) => {
+    if (options.isSessionRunning?.(event.sessionID) === true) {
+      return;
+    }
     resetRulesState(sessions.get(event.sessionID));
   });
 
-  await ctx.session.hook('compaction', (event) => {
+  options.sessionEvents?.on('session.compaction.ended', (event) => {
+    if (event.sessionID === undefined) {
+      return;
+    }
     resetRulesState(sessions.get(event.sessionID));
   });
 
@@ -151,8 +195,12 @@ export async function registerRulesGuard(
     }
     const state = sessions.get(event.sessionID);
     const cwd = ctx.location.directory;
+    const rulesSettings = readSettings().rules;
     const callWarnings: PendingWarningEntry[] = [];
     const callPaths: string[] = [];
+    const blockedReasons: string[] = [];
+    const hitRules = new Set<RuleId>();
+    const blockingRules = new Set<RuleId>();
 
     for (const operation of operations) {
       const proposal = toProposedChange(operation, cwd);
@@ -168,16 +216,42 @@ export async function registerRulesGuard(
             proposal.lines,
             { testFile: isTestPath(proposal.path) },
           );
-      const decision = decideRules(state, violations);
-      const blockReason = applyRulesOutcome(state, proposal.path, {
-        ...decision,
-        note: proposal.uncertain
-          ? 'This edit could not be checked against the surrounding file, so it was not blocked. Check the change yourself before relying on it.'
-          : undefined,
-      }, callWarnings, callPaths);
-      if (blockReason !== undefined) {
-        throw new Error(blockReason);
+      const decision = decideRules(state, violations, rulesSettings);
+      for (const item of [...decision.blocking, ...decision.warnings]) {
+        hitRules.add(item.ruleId);
       }
+      if (decision.blocking.length > 0) {
+        for (const item of decision.blocking) {
+          blockingRules.add(item.ruleId);
+        }
+        blockedReasons.push(formatBlockReason(proposal.path, decision.blocking));
+        continue;
+      }
+      callPaths.push(proposal.path);
+      if (
+        decision.warnings.length > 0
+        || decision.degradedRules.length > 0
+        || proposal.uncertain
+      ) {
+        callWarnings.push({
+          path: proposal.path,
+          violations: decision.warnings,
+          degradedRules: decision.degradedRules,
+          note: proposal.uncertain
+            ? 'This edit could not be checked against the surrounding file, so it was not blocked. Check the change yourself before relying on it.'
+            : undefined,
+        });
+      }
+    }
+
+    if (hitRules.size > 0) {
+      updateCleanBreakers(state, hitRules, rulesSettings.resetAfter);
+    }
+    if (blockedReasons.length > 0) {
+      for (const ruleId of blockingRules) {
+        incrementFires(state, ruleId);
+      }
+      throw new Error(blockedReasons.join('\n'));
     }
 
     if (callPaths.length > 0) {
@@ -244,45 +318,6 @@ export async function registerRulesGuard(
       );
     }
   });
-}
-
-function applyRulesOutcome(
-  state: RulesState,
-  path: string,
-  decision: RulesDecision,
-  callWarnings: PendingWarningEntry[],
-  callPaths: string[],
-): string | undefined {
-  const hitRules = new Set<RuleId>([
-    ...decision.blocking.map((item) => item.ruleId),
-    ...decision.warnings.map((item) => item.ruleId),
-  ]);
-  updateCleanBreakers(state, hitRules);
-
-  if (decision.blocking.length > 0) {
-    const blockedRuleIds = new Set(
-      decision.blocking.map((item) => item.ruleId),
-    );
-    for (const ruleId of blockedRuleIds) {
-      incrementFires(state, ruleId);
-    }
-    return formatBlockReason(path, decision.blocking);
-  }
-
-  callPaths.push(path);
-  if (
-    decision.warnings.length > 0 ||
-    decision.degradedRules.length > 0 ||
-    decision.note !== undefined
-  ) {
-    callWarnings.push({
-      path,
-      violations: decision.warnings,
-      degradedRules: decision.degradedRules,
-      note: decision.note,
-    });
-  }
-  return undefined;
 }
 
 interface ProposedChange {
@@ -352,28 +387,179 @@ function readExisting(cwd: string, path: string): string | undefined {
   return readFileIfExists(absolute);
 }
 
+interface TextRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+interface SourceLine {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+  readonly contentEnd: number;
+  readonly newline: boolean;
+}
+
+function normalizeEditVariants(value: string): string {
+  return value
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g, '-')
+    .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' ');
+}
+
+function exactRanges(source: string, needle: string): readonly TextRange[] {
+  if (needle.length === 0) {
+    return [];
+  }
+  const ranges: TextRange[] = [];
+  let from = 0;
+  while (from <= source.length) {
+    const index = source.indexOf(needle, from);
+    if (index < 0) {
+      break;
+    }
+    ranges.push({ start: index, end: index + needle.length });
+    from = index + needle.length;
+  }
+  return ranges;
+}
+
+function sourceLines(source: string): readonly SourceLine[] {
+  const lines: SourceLine[] = [];
+  const pattern = /[^\n]*(?:\n|$)/g;
+  for (const match of source.matchAll(pattern)) {
+    const raw = match[0];
+    if (raw.length === 0) {
+      continue;
+    }
+    const start = match.index ?? 0;
+    const newline = raw.endsWith('\n');
+    const text = newline ? raw.slice(0, -1) : raw;
+    lines.push({
+      start,
+      end: start + raw.length,
+      text,
+      contentEnd: start + text.length - (text.endsWith('\r') ? 1 : 0),
+      newline,
+    });
+  }
+  return lines;
+}
+
+function fallbackRanges(
+  source: string,
+  oldText: string,
+): readonly TextRange[] {
+  const oldHasNewline = oldText.endsWith('\n');
+  const oldLines = oldText.split('\n');
+  if (oldHasNewline) {
+    oldLines.pop();
+  }
+  if (oldLines.length === 0) {
+    return [];
+  }
+  const lines = sourceLines(source);
+  const ranges: TextRange[] = [];
+  let index = 0;
+  while (index + oldLines.length <= lines.length) {
+    const first = lines[index];
+    const last = lines[index + oldLines.length - 1];
+    if (first === undefined || last === undefined) {
+      break;
+    }
+    let matches = true;
+    for (let offset = 0; offset < oldLines.length; offset += 1) {
+      const line = lines[index + offset];
+      const oldLine = oldLines[offset];
+      if (
+        line === undefined
+        || oldLine === undefined
+        || normalizeEditVariants(line.text.trimEnd())
+          !== normalizeEditVariants(oldLine.trimEnd())
+      ) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) {
+      index += 1;
+      continue;
+    }
+    if (oldHasNewline && !last.newline) {
+      index += 1;
+      continue;
+    }
+    ranges.push({
+      start: first.start,
+      end: oldHasNewline ? last.end : last.contentEnd,
+    });
+    index += oldLines.length;
+  }
+  return ranges;
+}
+
+function applyRanges(
+  source: string,
+  ranges: readonly TextRange[],
+  replacement: string,
+  replaceAll: boolean,
+): string | undefined {
+  if (ranges.length === 0) {
+    return undefined;
+  }
+  if (ranges.length > 1 && !replaceAll) {
+    return undefined;
+  }
+  const selected = replaceAll ? ranges : ranges.slice(0, 1);
+  let next = source;
+  for (const range of [...selected].reverse()) {
+    next = `${next.slice(0, range.start)}${replacement}${next.slice(range.end)}`;
+  }
+  return next;
+}
+
+function applySingleEdit(
+  source: string,
+  oldText: string,
+  newText: string,
+  replaceAll: boolean,
+): string | undefined {
+  const exact = exactRanges(source, oldText);
+  if (exact.length > 0) {
+    return applyRanges(source, exact, newText, replaceAll);
+  }
+  const normalizedSource = normalizeEditVariants(source);
+  const normalizedOld = normalizeEditVariants(oldText);
+  const fallback = fallbackRanges(normalizedSource, normalizedOld);
+  if (fallback.length === 0) {
+    return undefined;
+  }
+  return applyRanges(
+    normalizedSource,
+    fallback,
+    normalizeEditVariants(newText),
+    replaceAll,
+  );
+}
+
 function applyEdits(
   source: string,
   edits: readonly { readonly oldText: string; readonly newText: string }[],
   replaceAll: boolean,
 ): string | undefined {
-  let next = source;
+  let next = source.replaceAll('\r\n', '\n');
   for (const edit of edits) {
-    if (replaceAll) {
-      if (!next.includes(edit.oldText)) {
-        return undefined;
-      }
-      next = next.replaceAll(edit.oldText, edit.newText);
-      continue;
-    }
-    const start = next.indexOf(edit.oldText);
-    if (
-      start < 0 ||
-      next.indexOf(edit.oldText, start + edit.oldText.length) >= 0
-    ) {
+    const applied = applySingleEdit(
+      next,
+      edit.oldText.replaceAll('\r\n', '\n'),
+      edit.newText.replaceAll('\r\n', '\n'),
+      replaceAll,
+    );
+    if (applied === undefined) {
       return undefined;
     }
-    next = `${next.slice(0, start)}${edit.newText}${next.slice(start + edit.oldText.length)}`;
+    next = applied;
   }
   return next;
 }
@@ -387,8 +573,12 @@ function counterFor(state: RulesState, ruleId: RuleId): RuleBreakerCounter {
   return counter;
 }
 
-function isDegraded(state: RulesState, ruleId: RuleId): boolean {
-  return (state.breakers.get(ruleId)?.blocks ?? 0) >= BLOCK_DEGRADE_AFTER;
+function isDegraded(
+  state: RulesState,
+  ruleId: RuleId,
+  degradeAfter: number = DEFAULT_SIDEROOM_SETTINGS.rules.degradeAfter,
+): boolean {
+  return (state.breakers.get(ruleId)?.blocks ?? 0) >= degradeAfter;
 }
 
 function incrementFires(state: RulesState, ruleId: RuleId): void {
@@ -400,6 +590,7 @@ function incrementFires(state: RulesState, ruleId: RuleId): void {
 function updateCleanBreakers(
   state: RulesState,
   hitRules: ReadonlySet<RuleId>,
+  resetAfter: number = DEFAULT_SIDEROOM_SETTINGS.rules.resetAfter,
 ): void {
   for (const ruleId of ALL_RULE_IDS) {
     const counter = state.breakers.get(ruleId);
@@ -411,7 +602,7 @@ function updateCleanBreakers(
       continue;
     }
     counter.clean += 1;
-    if (counter.clean >= CLEAN_RESET_AFTER) {
+    if (counter.clean >= resetAfter) {
       counter.blocks = 0;
       counter.clean = 0;
     }

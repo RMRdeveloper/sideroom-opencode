@@ -2,7 +2,10 @@ import type { Plugin } from '@opencode/plugin';
 import {
   extractMutationOperations,
   isFileMutationTool,
+  type MutationOperation,
 } from '../../shared/opencode-tools.ts';
+import { completedToolCalls } from '../../shared/session-history.ts';
+import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import {
   FILE_TOOL_NAME,
@@ -25,6 +28,7 @@ export interface ModifiedFilesController {
 }
 
 export interface RegisterModifiedFilesOptions {
+  readonly sessionEvents?: SessionEvents;
   readonly onFilesUpdated: (payload: {
     readonly sessionID: string;
     readonly files: readonly ModifiedFile[];
@@ -77,6 +81,29 @@ export async function registerModifiedFiles(
     });
   };
 
+  const recordOperations = (
+    files: readonly ModifiedFile[],
+    operations: readonly MutationOperation[],
+    cwd: string,
+  ): readonly ModifiedFile[] => {
+    let next = files;
+    for (const operation of operations) {
+      if (operation.kind === 'delete') {
+        continue;
+      }
+      const resolved = resolveModifiedPath(cwd, operation.path);
+      if (resolved === undefined) {
+        continue;
+      }
+      const toolName =
+        operation.kind === 'write'
+          ? FILE_TOOL_NAME.write
+          : FILE_TOOL_NAME.edit;
+      next = recordModifiedFile(next, resolved, toolName);
+    }
+    return next;
+  };
+
   await ctx.tool.hook('execute.after', async (event) => {
     if (event.status !== 'completed' || !isFileMutationTool(event.tool)) {
       return;
@@ -86,27 +113,41 @@ export async function registerModifiedFiles(
       return;
     }
     const state = await ensureLoaded(event.sessionID);
-    let next = state.files;
-    let changed = false;
-    for (const operation of operations) {
-      if (operation.kind === 'delete') {
-        continue;
-      }
-      const resolved = resolveModifiedPath(ctx.location.directory, operation.path);
-      if (resolved === undefined) {
-        continue;
-      }
-      const toolName =
-        operation.kind === 'write'
-          ? FILE_TOOL_NAME.write
-          : FILE_TOOL_NAME.edit;
-      next = recordModifiedFile(next, resolved, toolName);
-      changed = true;
-    }
-    if (changed) {
+    const next = recordOperations(
+      state.files,
+      operations,
+      ctx.location.directory,
+    );
+    if (next !== state.files) {
       await commit(event.sessionID, next);
     }
   });
+
+  const reconstructEvent = async (event: {
+    readonly sessionID: string | undefined;
+  }): Promise<void> => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    const messages = await ctx.session.context({
+      sessionID: event.sessionID as never,
+    });
+    let files: readonly ModifiedFile[] = [];
+    for (const call of completedToolCalls(messages)) {
+      if (!isFileMutationTool(call.name)) {
+        continue;
+      }
+      files = recordOperations(
+        files,
+        extractMutationOperations(call.name, call.input),
+        ctx.location.directory,
+      );
+    }
+    await commit(event.sessionID, files);
+  };
+  options.sessionEvents?.on('session.forked', reconstructEvent);
+  options.sessionEvents?.on('session.revert.committed', reconstructEvent);
+  options.sessionEvents?.on('session.revert.cleared', reconstructEvent);
 
   return {
     async getFiles(sessionID) {

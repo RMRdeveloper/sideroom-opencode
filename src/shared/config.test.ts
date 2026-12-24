@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   DEFAULT_SIDEROOM_SETTINGS,
+  loadSideroomConfig,
   loadSideroomSettings,
   normalizeSideroomSettings,
   readRawConfigObject,
@@ -26,13 +27,30 @@ test('returns zero-config defaults when sideroom.json is absent', () => {
     const configPath = sideroomConfigPath(directory);
     const settings = loadSideroomSettings(configPath);
     assert.deepEqual(settings, {
-      guidelines: { ttlTurns: 0 },
+      guidelines: { ttlTurns: 0, gateUnrecognized: false },
       review: {
         maxPasses: 2,
         skipWhenVerified: true,
         nonTrivialSourceLines: 15,
         unreviewedDiffLines: 80,
         unreviewedDiffFiles: 3,
+        subagents: 'once',
+      },
+      rules: {
+        blocking: [
+          'braced-conditionals',
+          'explicit-any',
+          'explicit-error-handling',
+        ],
+        notes: [
+          'comments',
+          'debug-artifacts',
+          'suppressed-type-errors',
+          'focused-tests',
+        ],
+        hints: ['clear-names'],
+        degradeAfter: 3,
+        resetAfter: 5,
       },
       jev: {
         endpoint: 'https://api.typesafe.ai/v1/systemone',
@@ -44,6 +62,8 @@ test('returns zero-config defaults when sideroom.json is absent', () => {
         maxRelatedFiles: 4,
         scanForConsumers: false,
         reviewQuestions: false,
+        reviewWorkflows: true,
+        reviewPlans: true,
         concurrency: 2,
         calibrate: false,
       },
@@ -91,13 +111,30 @@ test('applies valid overrides from sideroom.json while preserving defaults for o
     );
 
     assert.deepEqual(loadSideroomSettings(configPath), {
-      guidelines: { ttlTurns: 3 },
+      guidelines: { ttlTurns: 3, gateUnrecognized: false },
       review: {
         maxPasses: 1,
         skipWhenVerified: false,
         nonTrivialSourceLines: 40,
         unreviewedDiffLines: 200,
         unreviewedDiffFiles: 6,
+        subagents: 'once',
+      },
+      rules: {
+        blocking: [
+          'braced-conditionals',
+          'explicit-any',
+          'explicit-error-handling',
+        ],
+        notes: [
+          'comments',
+          'debug-artifacts',
+          'suppressed-type-errors',
+          'focused-tests',
+        ],
+        hints: ['clear-names'],
+        degradeAfter: 3,
+        resetAfter: 5,
       },
       jev: {
         endpoint: 'https://jev.example.test/v1/systemone',
@@ -109,6 +146,8 @@ test('applies valid overrides from sideroom.json while preserving defaults for o
         maxRelatedFiles: 2,
         scanForConsumers: true,
         reviewQuestions: true,
+        reviewWorkflows: true,
+        reviewPlans: true,
         concurrency: 4,
         calibrate: true,
       },
@@ -228,4 +267,65 @@ test('validates malformed URLs, empty endpoints, and null sections with warnings
   });
   assert.equal(httpUrl.settings.jev.endpoint, 'http://localhost:8080/v1/systemone');
   assert.deepEqual(httpUrl.warnings, []);
+});
+
+test('warns about unknown keys, invalid rules, duplicates, and merges plugin option overrides', () => {
+  withTempDir((directory) => {
+    const configPath = sideroomConfigPath(directory);
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        unknownTop: true,
+        guidelines: { ttlTurns: 2, badGuideline: 1 },
+        rules: {
+          blocking: ['braced-conditionals', 'explicit-any'],
+          notes: ['explicit-any', 'comments'],
+          hints: ['bogus-rule'],
+          degradeAfter: 4,
+          resetAfter: 6,
+          badRuleKey: true,
+        },
+        review: { maxPasses: 3 },
+      }),
+    );
+
+    const loaded = loadSideroomConfig(configPath, {
+      review: { maxPasses: 1 },
+      bogusSection: {},
+    });
+    assert.equal(loaded.settings.guidelines.gateUnrecognized, false);
+    assert.equal(loaded.settings.rules.degradeAfter, 4);
+    assert.equal(loaded.settings.rules.resetAfter, 6);
+    assert.deepEqual(loaded.settings.rules.blocking, [
+      'braced-conditionals',
+      'explicit-any',
+    ]);
+    assert.deepEqual(loaded.settings.rules.notes, ['comments']);
+    assert.deepEqual(loaded.settings.rules.hints, ['clear-names']);
+    assert.equal(loaded.settings.review.maxPasses, 1);
+    assert.ok(loaded.warnings.includes('Unknown sideroom.json key: unknownTop'));
+    assert.ok(loaded.warnings.includes('Unknown guidelines key: badGuideline'));
+    assert.ok(loaded.warnings.includes('Unknown rules key: badRuleKey'));
+    assert.ok(loaded.warnings.includes('Unknown sideroom.json key: bogusSection'));
+    assert.ok(
+      loaded.warnings.includes('Rule "explicit-any" is listed in more than one rules bucket; keeping the first assignment'),
+    );
+    assert.ok(
+      loaded.warnings.some((warning) => warning.includes('rules.hints contains an unknown rule: bogus-rule')),
+    );
+    assert.equal(loadSideroomConfig(configPath, 'bad-options').warnings.includes('Plugin options must be a JSON object'), true);
+  });
+});
+
+test('reports invalid JSON and unreadable config files as warnings instead of failing silently', () => {
+  withTempDir((directory) => {
+    const configPath = sideroomConfigPath(directory);
+    writeFileSync(configPath, '{broken json');
+    const loaded = loadSideroomConfig(configPath, {
+      guidelines: { gateUnrecognized: true },
+    });
+    assert.ok(loaded.warnings.includes('sideroom.json is not valid JSON'));
+    assert.equal(loaded.settings.guidelines.gateUnrecognized, true);
+    assert.equal(loaded.settings.rules.degradeAfter, DEFAULT_SIDEROOM_SETTINGS.rules.degradeAfter);
+  });
 });

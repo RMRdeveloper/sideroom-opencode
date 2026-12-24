@@ -1,4 +1,7 @@
 node_modules/
 dist/
 *.tgz
+reports/
+.stryker-tmp/
+stryker-output-*.json
 .DS_Store

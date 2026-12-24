@@ -5,6 +5,7 @@ import {
   type SideroomSettings,
 } from '../../shared/config.ts';
 import { resolveSideroomConfigDir } from '../../shared/paths.ts';
+import type { SessionEvents } from '../../shared/session-events.ts';
 import { createFetchTransport, type JevTransport } from './client.ts';
 import {
   createJevGlobalState,
@@ -21,6 +22,12 @@ import {
   resolveApiKey,
   storeApiKey,
 } from './key.ts';
+import {
+  formatJevCommandHelp,
+  formatJevStatusReport,
+  JEV_COMMAND_NAME,
+  parseJevCommand,
+} from './status.ts';
 
 export interface JevSnapshot {
   readonly status: JevStatus;
@@ -45,6 +52,8 @@ export interface RegisterJevOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly loadSettings?: () => SideroomSettings;
   readonly transport?: JevTransport;
+  readonly sessionEvents?: SessionEvents;
+  readonly isSessionRunning?: (sessionID: string) => boolean;
   readonly onJevUpdated?: (snapshot: JevSnapshot) => void;
 }
 
@@ -58,7 +67,7 @@ export async function registerJev(
   );
   const env = options.env ?? process.env;
   const readSettings =
-    options.loadSettings ?? (() => loadSideroomSettings(configPath));
+    options.loadSettings ?? (() => loadSideroomSettings(configPath, ctx.options));
   const globalState = createJevGlobalState();
 
   const readKey = () => resolveApiKey(env, configPath);
@@ -99,9 +108,38 @@ export async function registerJev(
     apiKey: () => readKey()?.key,
     transport,
     loadSettings: readSettings,
+    sessionEvents: options.sessionEvents,
+    isSessionRunning: options.isSessionRunning,
     report: () => {
       notify();
     },
+  });
+
+  await ctx.command.transform((editor) => {
+    editor.add({
+      name: JEV_COMMAND_NAME,
+      description:
+        'Show Jev review status, key source, model and call counters [status|help].',
+      async execute(input) {
+        const parsed = parseJevCommand(input.prompt.text);
+        if (parsed.kind === 'unknown') {
+          throw new Error(
+            `Unknown /${JEV_COMMAND_NAME} argument: ${parsed.verb}. Use /${JEV_COMMAND_NAME} status or /${JEV_COMMAND_NAME} help.`,
+          );
+        }
+        const text =
+          parsed.kind === 'help'
+            ? formatJevCommandHelp()
+            : formatJevStatusReport(getSnapshot());
+        await ctx.session.synthetic({
+          sessionID: input.sessionID,
+          text,
+          description: 'Jev status',
+          delivery: input.delivery,
+          resume: false,
+        });
+      },
+    });
   });
 
   return {

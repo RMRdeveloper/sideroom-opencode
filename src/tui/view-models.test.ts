@@ -10,7 +10,6 @@ import {
   formatCompactFiles,
   formatJevFooterLabel,
   formatVisibleRange,
-  formatVisualWidgetLine,
   scrollOffsetBy,
 } from './view-models.ts';
 
@@ -63,14 +62,6 @@ describe('TUI view-models', () => {
     assert.equal(
       formatJevFooterLabel({ status: 'rateLimited', model: 'jev-latest', calls: 5 }),
       'jev: paused (5)',
-    );
-  });
-
-  it('formats visual context pending bar when selections exist', () => {
-    assert.equal(formatVisualWidgetLine(0, false), undefined);
-    assert.match(
-      formatVisualWidgetLine(2, true) ?? '',
-      /2 browser elements.*F7/,
     );
   });
 

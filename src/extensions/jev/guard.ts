@@ -1,5 +1,8 @@
 import type { Plugin } from '@opencode/plugin';
-import type { AddedLine } from '../../shared/added-lines.ts';
+import {
+  type AddedLine,
+  addedLinesWithPositions,
+} from '../../shared/added-lines.ts';
 import type { SideroomBus } from '../../shared/bus.ts';
 import {
   DEFAULT_SIDEROOM_SETTINGS,
@@ -10,11 +13,13 @@ import {
   resolveFileToolPath,
 } from '../../shared/file-path.ts';
 import {
+  applyPatchHunks,
   extractMutationOperations,
   isFileMutationTool,
   type MutationOperation,
 } from '../../shared/opencode-tools.ts';
 import { readFileIfExists } from '../../shared/read-file.ts';
+import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import {
   askJevRequest,
@@ -32,9 +37,18 @@ import {
   findingKey,
   formatJevNotes,
   isReviewablePath,
+  isSensitivePath,
+  requestFitsBudget,
   type JevNote,
   type JevRequestBody,
 } from './model.ts';
+import {
+  buildPlanRequestBody,
+  filePathsIn,
+  formatPlanNotes,
+  latestAssistantReply,
+  type PlanEvidenceFile,
+} from './plan.ts';
 import { JevReviewQueue } from './queue.ts';
 import {
   buildAskReview,
@@ -75,6 +89,7 @@ export interface JevSessionState {
   readonly notedThisTurn: Set<string>;
   readonly reviewedThisTurn: Set<string>;
   bufferedNotes: JevNote[];
+  planNotes: JevNote[];
   turn: number;
 }
 
@@ -93,6 +108,8 @@ export interface JevGuardDependencies {
   readonly transport: JevTransport;
   readonly report: () => void;
   readonly loadSettings?: () => SideroomSettings;
+  readonly sessionEvents?: SessionEvents;
+  readonly isSessionRunning?: (sessionID: string) => boolean;
 }
 
 export function createJevGlobalState(): JevGlobalState {
@@ -161,6 +178,7 @@ export async function registerJevGuard(
 ): Promise<{ readonly cancelAll: () => void }> {
   const readSettings =
     dependencies.loadSettings ?? (() => DEFAULT_SIDEROOM_SETTINGS);
+  const seenSessions = new Set<string>();
   const sessions = createSessionRegistry<JevSessionState>(() => ({
     queue: new JevReviewQueue(() => readSettings().jev.concurrency),
     evidence: createWorkflowEvidence(),
@@ -168,8 +186,20 @@ export async function registerJevGuard(
     notedThisTurn: new Set(),
     reviewedThisTurn: new Set(),
     bufferedNotes: [],
+    planNotes: [],
     turn: 0,
   }));
+
+  const cancelEvent = (event: {
+    readonly sessionID: string | undefined;
+  }): void => {
+    if (event.sessionID === undefined || !sessions.has(event.sessionID)) {
+      return;
+    }
+    sessions.get(event.sessionID).queue.cancel();
+  };
+  dependencies.sessionEvents?.on('session.execution.interrupted', cancelEvent);
+  dependencies.sessionEvents?.on('session.execution.failed', cancelEvent);
 
   bus.registerSettleWaiter(async (sessionID) => {
     if (!sessions.has(sessionID)) {
@@ -230,12 +260,20 @@ export async function registerJevGuard(
   });
 
   await ctx.session.hook('prompt', (event) => {
+    if (dependencies.isSessionRunning?.(event.sessionID) === true) {
+      return;
+    }
     const session = sessions.get(event.sessionID);
     session.queue.cancel();
+    if (!seenSessions.has(event.sessionID)) {
+      seenSessions.add(event.sessionID);
+      globalState.calls = 0;
+    }
     resetWorkflowEvidence(session.evidence);
     session.notedThisTurn.clear();
     session.reviewedThisTurn.clear();
     session.bufferedNotes = [];
+    session.planNotes = [];
     session.turn += 1;
     globalState.rateLimitedThisTurn = false;
     globalState.metrics.settle(session.turn);
@@ -313,12 +351,18 @@ export async function registerJevGuard(
           settings,
           transport: dependencies.transport,
           report: dependencies.report,
+          readApiKey: dependencies.apiKey,
+          bus,
+          sessionID: event.sessionID,
         });
       }
       return;
     }
 
     if (event.tool === 'sideroom_todo') {
+      if (!settings.jev.reviewWorkflows) {
+        return;
+      }
       const items = completedItems(event.result.metadata);
       if (items === undefined) {
         return;
@@ -341,6 +385,9 @@ export async function registerJevGuard(
           settings,
           transport: dependencies.transport,
           report: dependencies.report,
+          readApiKey: dependencies.apiKey,
+          bus,
+          sessionID: event.sessionID,
         });
       }
       return;
@@ -352,6 +399,7 @@ export async function registerJevGuard(
 
     for (const pending of pendingMutations) {
       const subject = pending.relativePath;
+      const previousEvidence = session.evidence.files.get(subject);
       session.evidence.files.delete(subject);
       if (pending.lines.length === 0) {
         session.evidence.partial = true;
@@ -362,12 +410,17 @@ export async function registerJevGuard(
         session.evidence.partial = true;
         continue;
       }
+      const lines = mergeReviewLines({
+        previous: previousEvidence?.change.addedLines ?? [],
+        added: pending.lines,
+        body,
+      });
       const fileState = buildContextualState(
         ctx.location.directory,
         subject,
         body,
         pending.kind,
-        pending.lines,
+        lines,
         {
           model: settings.jev.model,
           maxRelatedFiles: settings.jev.maxRelatedFiles,
@@ -380,6 +433,10 @@ export async function registerJevGuard(
       }
       recordFileEvidence(session.evidence, fileState);
       const requestBody = buildRequestBody(fileState, settings.jev.model);
+      const sourcePaths = [
+        subject,
+        ...fileState.context.files.map((file) => file.path),
+      ];
       scheduleRequest({
         session,
         globalState,
@@ -387,12 +444,78 @@ export async function registerJevGuard(
         subject,
         requestBody,
         isCodeReview: true,
-        sourcePaths: [subject],
+        sourcePaths,
         settings,
         transport: dependencies.transport,
         report: dependencies.report,
+        readApiKey: dependencies.apiKey,
+        bus,
+        sessionID: event.sessionID,
       });
     }
+  });
+
+  const lastReviewedPlan = new Map<string, string>();
+  await ctx.session.hook('experimental.idle', async (event) => {
+    const settings = readSettings();
+    let planScheduled = false;
+    if (settings.jev.reviewPlans) {
+      const messages = await ctx.session.context({
+        sessionID: event.sessionID,
+      });
+      const reply = latestAssistantReply(messages);
+      const apiKey = dependencies.apiKey();
+      syncKeyFingerprint(globalState, apiKey);
+      if (
+        reply !== undefined
+        && reply.agent === 'plan'
+        && apiKey !== undefined
+        && shouldCallJev(globalState)
+        && lastReviewedPlan.get(event.sessionID) !== reply.text
+      ) {
+        const files = readPlanFiles(ctx.location.directory, reply.text);
+        const requestBody = fitPlanRequest(
+          reply.text,
+          files,
+          settings.jev.model,
+        );
+        if (requestBody !== undefined) {
+          lastReviewedPlan.set(event.sessionID, reply.text);
+          planScheduled = true;
+          scheduleRequest({
+            session: sessions.get(event.sessionID),
+            globalState,
+            apiKey,
+            subject: 'sideroom_plan',
+            requestBody,
+            isCodeReview: false,
+            sourcePaths: files.map((file) => file.path),
+            settings,
+            transport: dependencies.transport,
+            report: dependencies.report,
+            readApiKey: dependencies.apiKey,
+            bus,
+            sessionID: event.sessionID,
+          });
+        }
+      }
+    }
+    if (!planScheduled) {
+      return;
+    }
+    const session = sessions.get(event.sessionID);
+    await session.queue.drain(settings.jev.timeoutMs + DRAIN_BUFFER_MS);
+    if (session.planNotes.length === 0) {
+      return;
+    }
+    const notes = session.planNotes;
+    session.planNotes = [];
+    await ctx.session.synthetic({
+      sessionID: event.sessionID,
+      text: formatPlanNotes(notes),
+      delivery: 'steer',
+      resume: true,
+    });
   });
 
   return {
@@ -415,6 +538,9 @@ function scheduleRequest({
   settings,
   transport,
   report,
+  readApiKey,
+  bus,
+  sessionID,
 }: {
   readonly session: JevSessionState;
   readonly globalState: JevGlobalState;
@@ -426,12 +552,19 @@ function scheduleRequest({
   readonly settings: SideroomSettings;
   readonly transport: JevTransport;
   readonly report: () => void;
+  readonly readApiKey: () => string | undefined;
+  readonly bus: SideroomBus;
+  readonly sessionID: string;
 }): void {
   session.queue.enqueue({
     key: subject,
     dependencies: sourcePaths,
     run: async (signal) => {
-      if (!shouldCallJev(globalState) || signal.aborted) {
+      if (
+        !shouldCallJev(globalState)
+        || signal.aborted
+        || readApiKey() !== apiKey
+      ) {
         return;
       }
       globalState.calls += 1;
@@ -444,7 +577,7 @@ function scheduleRequest({
         cutoff: settings.jev.cutoff,
         gate: settings.jev.gate,
       });
-      if (signal.aborted) {
+      if (signal.aborted || readApiKey() !== apiKey) {
         return;
       }
       if (attempt.failure !== undefined) {
@@ -462,19 +595,41 @@ function scheduleRequest({
         }
       }
       const findings = attempt.findings ?? [];
-      for (const finding of findings) {
-        const key = findingKey(subject, finding.ruleId);
-        if (session.notedThisTurn.has(key)) {
-          continue;
-        }
-        session.bufferedNotes.push({
+      const fresh = findings.filter(
+        (finding) =>
+          !session.notedThisTurn.has(findingKey(subject, finding.ruleId)),
+      );
+      if (fresh.length === 0) {
+        report();
+        return;
+      }
+      if (subject === 'sideroom_plan') {
+        session.planNotes = fresh.map((finding) => ({
           path: subject,
           ruleId: finding.ruleId,
           probability: finding.probability,
           model: attempt.model,
           dependencies: sourcePaths,
-        });
+        }));
+        report();
+        return;
       }
+      if (isCodeReview || subject === 'sideroom_todo') {
+        bufferNotes(session, subject, fresh, attempt.model, sourcePaths);
+        report();
+        return;
+      }
+      for (const finding of fresh) {
+        session.notedThisTurn.add(findingKey(subject, finding.ruleId));
+      }
+      const notes: JevNote[] = fresh.map((finding) => ({
+        path: subject,
+        ruleId: finding.ruleId,
+        probability: finding.probability,
+        model: attempt.model,
+        dependencies: sourcePaths,
+      }));
+      bus.emitReviewNote(sessionID, formatJevNotes(notes));
       report();
     },
   });
@@ -547,8 +702,52 @@ function clearBufferedNotesForPath(
   targetPath: string,
 ): void {
   session.bufferedNotes = session.bufferedNotes.filter(
-    (note) => note.path !== targetPath,
+    (note) =>
+      note.path !== targetPath && !note.dependencies.includes(targetPath),
   );
+}
+
+function bufferNotes(
+  session: JevSessionState,
+  path: string,
+  findings: readonly {
+    readonly ruleId: string;
+    readonly probability: number;
+  }[],
+  model: string | undefined,
+  dependencies: readonly string[],
+): void {
+  session.bufferedNotes = session.bufferedNotes.filter(
+    (note) => note.path !== path,
+  );
+  for (const finding of findings) {
+    session.bufferedNotes.push({
+      path,
+      ruleId: finding.ruleId,
+      probability: finding.probability,
+      model,
+      dependencies,
+    });
+  }
+}
+
+function mergeReviewLines({
+  previous,
+  added,
+  body,
+}: {
+  readonly previous: readonly string[];
+  readonly added: readonly AddedLine[];
+  readonly body: string;
+}): readonly AddedLine[] {
+  const changed = new Set(
+    [...previous, ...added.map((line) => line.text)].map((text) => text.trim()),
+  );
+  return body
+    .split('\n')
+    .flatMap((text, index) =>
+      changed.has(text.trim()) ? [{ line: index + 1, text }] : [],
+    );
 }
 
 function extractPendingMutation(
@@ -583,12 +782,65 @@ function extractPendingMutation(
       lines: addedLinesForEdit(operation.edits),
     };
   }
+  const previous = readFileIfExists(absolutePath);
+  const proposed =
+    previous === undefined
+      ? undefined
+      : applyPatchHunks(previous, operation.hunks);
+  const lines =
+    previous === undefined || proposed === undefined
+      ? operation.addedLines
+        .filter((line) => line.trim().length > 0)
+        .map((text, index) => ({ line: index + 1, text }))
+      : addedLinesWithPositions(previous, proposed);
   return {
     kind: 'edit',
     absolutePath,
     relativePath,
-    lines: operation.addedLines
-      .filter((line) => line.trim().length > 0)
-      .map((text, index) => ({ line: index + 1, text })),
+    lines,
   };
+}
+
+function readPlanFiles(
+  cwd: string,
+  plan: string,
+): readonly PlanEvidenceFile[] {
+  const files: PlanEvidenceFile[] = [];
+  for (const mentionedPath of filePathsIn(plan)) {
+    const absolute = resolveFileToolPath(cwd, mentionedPath);
+    if (absolute === undefined) {
+      continue;
+    }
+    const relativePath = projectRelativePath(cwd, absolute);
+    if (relativePath === undefined || isSensitivePath(relativePath)) {
+      continue;
+    }
+    const body = readFileIfExists(absolute);
+    if (body === undefined) {
+      continue;
+    }
+    files.push({ path: relativePath, body });
+  }
+  return files;
+}
+
+function fitPlanRequest(
+  plan: string,
+  files: readonly PlanEvidenceFile[],
+  model: string,
+): JevRequestBody | undefined {
+  if (plan.trim().length === 0) {
+    return undefined;
+  }
+  for (let count = files.length; count >= 0; count -= 1) {
+    const request = buildPlanRequestBody({
+      plan,
+      files: files.slice(0, count),
+      model,
+    });
+    if (requestFitsBudget(request)) {
+      return request;
+    }
+  }
+  return undefined;
 }

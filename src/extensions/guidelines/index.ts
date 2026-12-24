@@ -6,6 +6,7 @@ import {
   type SideroomSettings,
 } from '../../shared/config.ts';
 import { resolveSideroomConfigDir } from '../../shared/paths.ts';
+import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { appendSystemPartIfMissing } from '../../shared/system-prompt.ts';
 import { GUIDELINE_SKILL_PATH, GUIDELINES_TOOL_NAME } from './catalog.ts';
@@ -22,6 +23,10 @@ import { registerReviewGuard } from './review.ts';
 export interface GuidelinesExtensionOptions {
   readonly loadSettings?: () => SideroomSettings;
   readonly hasTestSetup?: (cwd: string) => boolean;
+  readonly skipReview?: boolean;
+  readonly sessionEvents?: SessionEvents;
+  readonly isSessionRunning?: (sessionID: string) => boolean;
+  readonly isSubagent?: (sessionID: string) => Promise<boolean>;
 }
 
 const GUIDELINES_INPUT_SCHEMA = {
@@ -54,10 +59,12 @@ export async function registerGuidelines(
 ): Promise<void> {
   const configPath = sideroomConfigPath(resolveSideroomConfigDir());
   const readSettings =
-    options.loadSettings ?? (() => loadSideroomSettings(configPath));
+    options.loadSettings ?? (() => loadSideroomSettings(configPath, ctx.options));
   const sessions = createSessionRegistry(createGuidelineReadState);
 
-  await registerGuidelineGuard(ctx, sessions);
+  await registerGuidelineGuard(ctx, sessions, {
+    isGateUnrecognized: () => readSettings().guidelines.gateUnrecognized,
+  });
 
   await ctx.tool.transform((editor) => {
     editor.add({
@@ -94,10 +101,12 @@ export async function registerGuidelines(
     });
   });
 
-  await registerReviewGuard(ctx, bus, {
-    loadSettings: readSettings,
-    hasTestSetup: options.hasTestSetup,
-  });
+  if (options.skipReview !== true) {
+    await registerGuidelineReview(ctx, bus, {
+      ...options,
+      loadSettings: readSettings,
+    });
+  }
 
   await ctx.session.hook('context', (event) => {
     appendSystemPartIfMissing(
@@ -108,6 +117,9 @@ export async function registerGuidelines(
   });
 
   await ctx.session.hook('prompt', (event) => {
+    if (options.isSessionRunning?.(event.sessionID) === true) {
+      return;
+    }
     const settings = readSettings();
     advanceGuidelineTurn(
       sessions.get(event.sessionID),
@@ -115,12 +127,34 @@ export async function registerGuidelines(
     );
   });
 
-  await ctx.session.hook('compaction', (event) => {
+  const resetSession = (event: {
+    readonly sessionID: string | undefined;
+  }): void => {
+    if (event.sessionID === undefined) {
+      return;
+    }
     resetGuidelineReadState(sessions.get(event.sessionID));
-  });
+  };
+  options.sessionEvents?.on('session.compaction.ended', resetSession);
+  options.sessionEvents?.on('session.forked', resetSession);
+  options.sessionEvents?.on('session.revert.committed', resetSession);
+  options.sessionEvents?.on('session.revert.cleared', resetSession);
+}
 
-  await ctx.session.hook('fork', (event) => {
-    resetGuidelineReadState(sessions.get(event.sessionID));
+export async function registerGuidelineReview(
+  ctx: Plugin.Context,
+  bus: SideroomBus,
+  options: GuidelinesExtensionOptions = {},
+): Promise<void> {
+  const configPath = sideroomConfigPath(resolveSideroomConfigDir());
+  const readSettings =
+    options.loadSettings ?? (() => loadSideroomSettings(configPath, ctx.options));
+  await registerReviewGuard(ctx, bus, {
+    loadSettings: readSettings,
+    hasTestSetup: options.hasTestSetup,
+    sessionEvents: options.sessionEvents,
+    isSessionRunning: options.isSessionRunning,
+    isSubagent: options.isSubagent,
   });
 }
 

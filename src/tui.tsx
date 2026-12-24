@@ -5,7 +5,6 @@ import type { AskQuestion } from './extensions/ask/model.ts';
 import type { JevSnapshot } from './extensions/jev/index.ts';
 import type { ModifiedFile } from './extensions/modified-files/model.ts';
 import type { TodoItem } from './extensions/todo/model.ts';
-import type { VisualStateSnapshot } from './extensions/visual-context/index.ts';
 import { SideroomRpc } from './rpc.ts';
 import { AskDialog } from './tui/ask-dialog.tsx';
 import { BoardOverlay } from './tui/board-overlay.tsx';
@@ -14,7 +13,6 @@ import { FilesOverlay } from './tui/files-overlay.tsx';
 import { startHeartbeat } from './tui/heartbeat.ts';
 import { openJevMenu } from './tui/jev-overlay.tsx';
 import { formatJevFooterLabel } from './tui/view-models.ts';
-import { openVisualMenu } from './tui/visual-overlay.tsx';
 
 interface TuiLocation {
   readonly directory: string;
@@ -35,9 +33,6 @@ export default Plugin.define({
     );
     const [filesBySession, setFilesBySession] = createSignal<
       Record<string, { readonly files: readonly ModifiedFile[]; readonly cwd: string }>
-    >({});
-    const [visualBySession, setVisualBySession] = createSignal<
-      Record<string, VisualStateSnapshot>
     >({});
     const [jevState, setJevState] = createSignal<JevSnapshot>({
       status: 'noKey',
@@ -113,10 +108,9 @@ export default Plugin.define({
       hydratedSessions.add(sessionID);
       const location = rememberSessionLocation(sessionID);
       try {
-        const [boardRes, filesRes, visualRes, askRes] = await Promise.all([
+        const [boardRes, filesRes, askRes] = await Promise.all([
           rpc.getBoard({ sessionID }, { location }),
           rpc.getModifiedFiles({ sessionID }, { location }),
-          rpc.getVisualState({ sessionID }, { location }),
           rpc.getPendingAsk({ sessionID }, { location }),
         ]);
         const boardData = boardRes as { items?: readonly TodoItem[] };
@@ -135,10 +129,6 @@ export default Plugin.define({
               cwd: filesData.cwd ?? '',
             },
           }));
-        }
-        const visualData = visualRes as unknown as VisualStateSnapshot;
-        if (visualData !== undefined && Array.isArray(visualData.pending)) {
-          setVisualBySession((prev) => ({ ...prev, [sessionID]: visualData }));
         }
         const askData = askRes as {
           pending?: {
@@ -243,7 +233,10 @@ export default Plugin.define({
       let allAttached = true;
       for (const location of targets) {
         try {
-          await rpc.tuiAttach({ clientId }, { location });
+          await rpc.tuiAttach(
+            { clientId, activeSessionID: activeSessionID() ?? '' },
+            { location },
+          );
         } catch (error) {
           allAttached = false;
           reportRpcError(error);
@@ -251,6 +244,30 @@ export default Plugin.define({
       }
       return allAttached;
     };
+    let configWarningsShown = false;
+    const loadConfigWarnings = async (): Promise<void> => {
+      if (configWarningsShown) {
+        return;
+      }
+      const result = (await rpc.getConfigWarnings(
+        {},
+        { location: activeLocation() },
+      )) as { readonly warnings?: readonly string[] };
+      const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+      configWarningsShown = true;
+      if (warnings.length === 0) {
+        return;
+      }
+      const extra =
+        warnings.length > 1
+          ? ` (+${String(warnings.length - 1)} more)`
+          : '';
+      context.ui.toast.show({
+        message: `Sideroom config: ${warnings[0] ?? ''}${extra}`,
+        variant: 'warning',
+      });
+    };
+
     requestHeartbeat = () => {
       void attachTui();
     };
@@ -260,7 +277,11 @@ export default Plugin.define({
       onError: reportRpcError,
       onAvailable: async () => {
         rpcWarningShown = false;
-        await Promise.all([retryPendingSessions(), loadJevState()]);
+        await Promise.all([
+          retryPendingSessions(),
+          loadJevState(),
+          loadConfigWarnings(),
+        ]);
       },
     });
 
@@ -327,13 +348,6 @@ export default Plugin.define({
       }
     });
 
-    const stopVisual = rpc.events.on('visualUpdated', (event) => {
-      const data = event.data as unknown as VisualStateSnapshot;
-      if (typeof data?.sessionID === 'string' && Array.isArray(data.pending)) {
-        setVisualBySession((prev) => ({ ...prev, [data.sessionID]: data }));
-      }
-    });
-
     const disposeComposerSlot = context.ui.slot({
       append: 'session.composer.top',
       render: (input) => {
@@ -343,12 +357,6 @@ export default Plugin.define({
             theme={context.theme}
             files={() => filesBySession()[input.sessionID]?.files ?? []}
             cwd={() => filesBySession()[input.sessionID]?.cwd ?? ''}
-            visualPendingCount={() =>
-              visualBySession()[input.sessionID]?.pending.length ?? 0
-            }
-            visualConnected={() =>
-              visualBySession()[input.sessionID]?.connected ?? false
-            }
           />
         );
       },
@@ -437,75 +445,6 @@ export default Plugin.define({
           },
         },
         {
-          id: 'sideroom.visual.menu',
-          title: 'Sideroom browser context',
-          group: 'Sideroom',
-          bind: 'f7',
-          palette: true,
-          run: async () => {
-            const sid = activeSessionID();
-            if (sid === undefined) {
-              return;
-            }
-            const location = rememberSessionLocation(sid);
-            await openVisualMenu(context, {
-              getState: async () =>
-                (await rpc.getVisualState(
-                  { sessionID: sid },
-                  { location },
-                )) as unknown as VisualStateSnapshot,
-              pair: async () =>
-                (await rpc.pairVisual(
-                  { sessionID: sid },
-                  { location },
-                )) as unknown as VisualStateSnapshot,
-              stop: async () =>
-                (await rpc.stopVisual(
-                  { sessionID: sid },
-                  { location },
-                )) as unknown as VisualStateSnapshot,
-              clear: async () =>
-                (await rpc.clearVisual(
-                  { sessionID: sid },
-                  { location },
-                )) as unknown as VisualStateSnapshot,
-              chooseCandidate: async (input) =>
-                (await rpc.chooseVisualCandidate(
-                  {
-                    sessionID: sid,
-                    ...input,
-                  },
-                  { location },
-                )) as unknown as {
-                  readonly state: VisualStateSnapshot;
-                  readonly warning?: string;
-                },
-              discoverProjects: async () => {
-                const res = (await rpc.discoverVisualProjects(
-                  {},
-                  { location },
-                )) as {
-                  readonly discovery?: {
-                    readonly projects: readonly {
-                      readonly path: string;
-                      readonly kind?: string;
-                    }[];
-                  };
-                };
-                return { projects: res.discovery?.projects ?? [] };
-              },
-              associateProject: async (input) =>
-                (await rpc.associateVisualProject(
-                  {
-                    sessionID: sid,
-                    ...input,
-                  },
-                  { location },
-                )) as unknown as VisualStateSnapshot,
-            });
-          },
-        },
-        {
           id: 'sideroom.jev.menu',
           title: 'Sideroom Jev key and status',
           group: 'Sideroom',
@@ -546,7 +485,6 @@ export default Plugin.define({
       stopAskRequested();
       stopAskResolved();
       stopJev();
-      stopVisual();
       disposeComposerSlot();
       disposeSidebarBoard();
       disposeFooterSlot();

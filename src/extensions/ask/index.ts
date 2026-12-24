@@ -90,7 +90,7 @@ export interface AskController {
 }
 
 export interface RegisterAskOptions {
-  readonly isInteractive: () => boolean;
+  readonly isInteractive: (sessionID: string) => boolean | Promise<boolean>;
   readonly onAskRequested: (request: PendingAskRequest) => void;
   readonly onAskResolved: (payload: {
     readonly requestId: string;
@@ -146,25 +146,19 @@ export async function registerAsk(
         const prepared = prepareAskArguments(rawInput);
         const parsed = parseAskParams(prepared);
         if (!parsed.ok) {
-          return {
-            content: parsed.message,
-            metadata: {
-              questions: [],
-              answers: [],
-              cancelled: true,
-              reason: 'rejected',
-            },
-          };
+          throw new Error(parsed.message);
         }
-        if (!options.isInteractive()) {
-          return {
-            content: UI_UNAVAILABLE,
-            metadata: {
-              questions: parsed.questions,
-              answers: [],
-              cancelled: true,
-            },
-          };
+        const interactiveResult = options.isInteractive(toolCtx.sessionID);
+        const interactive =
+          typeof interactiveResult === 'boolean'
+            ? interactiveResult
+            : await interactiveResult;
+        if (!interactive) {
+          throw new Error(UI_UNAVAILABLE);
+        }
+        const previousRequestId = activeBySession.get(toolCtx.sessionID);
+        if (previousRequestId !== undefined) {
+          settleRequest({ requestId: previousRequestId, cancelled: true });
         }
 
         const requestId = randomUUID();
@@ -207,10 +201,7 @@ export async function registerAsk(
         };
 
         if (details.cancelled) {
-          return {
-            content: 'User cancelled',
-            metadata: details,
-          };
+          throw new Error('User cancelled the questionnaire');
         }
 
         options.onAskCompleted?.({

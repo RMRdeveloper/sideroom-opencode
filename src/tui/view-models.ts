@@ -152,18 +152,6 @@ export function formatJevFooterLabel(snapshot: {
   return `jev: ${snapshot.model} (${String(snapshot.calls)})`;
 }
 
-export function formatVisualWidgetLine(
-  pendingCount: number,
-  connected: boolean,
-): string | undefined {
-  if (pendingCount === 0) {
-    return undefined;
-  }
-  const noun = pendingCount === 1 ? 'browser element' : 'browser elements';
-  const suffix = connected ? 'F7: review' : 'disconnected · F7: review';
-  return `${String(pendingCount)} ${noun} queued · ${suffix}`;
-}
-
 export function fileHref(path: string): string {
   return pathToFileURL(path).href;
 }

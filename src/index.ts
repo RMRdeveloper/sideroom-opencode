@@ -2,7 +2,7 @@ import { Plugin } from '@opencode/plugin';
 import { createSideroomBus } from './shared/bus.ts';
 import { registerAsk, type AskSubmission } from './extensions/ask/index.ts';
 import { registerExplain } from './extensions/explain/index.ts';
-import { registerGuidelines } from './extensions/guidelines/index.ts';
+import { registerGuidelineReview, registerGuidelines } from './extensions/guidelines/index.ts';
 import { registerJev } from './extensions/jev/index.ts';
 import { registerModifiedFiles } from './extensions/modified-files/index.ts';
 import { registerMonorepoSkills } from './extensions/monorepo-skills/index.ts';
@@ -10,8 +10,14 @@ import { registerPersona } from './extensions/persona/index.ts';
 import { registerRules } from './extensions/rules/index.ts';
 import { registerPackagedSkills } from './extensions/skills-pack/index.ts';
 import { registerTodo } from './extensions/todo/index.ts';
-import { registerVisualContext } from './extensions/visual-context/index.ts';
 import { SideroomRpc } from './rpc.ts';
+import {
+  loadSideroomConfig,
+  sideroomConfigPath,
+} from './shared/config.ts';
+import { resolveSideroomConfigDir } from './shared/paths.ts';
+import { createSessionEvents } from './shared/session-events.ts';
+import { sessionParentID } from './shared/session-info.ts';
 import { createTuiPresence } from './shared/tui-presence.ts';
 
 function toJsonRecord(value: unknown): Record<string, unknown> {
@@ -31,7 +37,20 @@ export default Plugin.define({
   async setup(ctx) {
     const bus = createSideroomBus();
     const tuiPresence = createTuiPresence();
-    const isInteractive = () => tuiPresence.isAttached();
+    const sessionEvents = createSessionEvents(ctx);
+    const configWarnings = loadSideroomConfig(
+      sideroomConfigPath(resolveSideroomConfigDir()),
+      ctx.options,
+    ).warnings;
+    const isSessionRunning = (sessionID: string): boolean =>
+      sessionEvents.isRunning(sessionID);
+    const isInteractive = async (sessionID: string): Promise<boolean> => {
+      if (!tuiPresence.canShow(sessionID)) {
+        return false;
+      }
+      const parentID = await sessionParentID(ctx, sessionID);
+      return parentID === undefined;
+    };
 
     let emitEvent: (
       name:
@@ -39,8 +58,7 @@ export default Plugin.define({
         | 'filesUpdated'
         | 'askRequested'
         | 'askResolved'
-        | 'jevUpdated'
-        | 'visualUpdated',
+        | 'jevUpdated',
       data: Record<string, unknown>,
     ) => void = () => {};
 
@@ -48,11 +66,23 @@ export default Plugin.define({
     await registerMonorepoSkills(ctx);
     await registerPersona(ctx);
     await registerExplain(ctx);
-    await registerRules(ctx, bus);
-    await registerGuidelines(ctx, bus);
+    await registerGuidelines(ctx, bus, {
+      sessionEvents,
+      isSessionRunning,
+      skipReview: true,
+    });
+    await registerRules(ctx, bus, { sessionEvents, isSessionRunning });
+    await registerGuidelineReview(ctx, bus, {
+      sessionEvents,
+      isSessionRunning,
+      isSubagent: async (sessionID) =>
+        (await sessionParentID(ctx, sessionID)) !== undefined,
+    });
 
     const todo = await registerTodo(ctx, {
       isInteractive,
+      sessionEvents,
+      isSessionRunning,
       onBoardUpdated: (payload) => {
         emitEvent('boardUpdated', {
           sessionID: payload.sessionID,
@@ -62,6 +92,7 @@ export default Plugin.define({
     });
 
     const modifiedFiles = await registerModifiedFiles(ctx, {
+      sessionEvents,
       onFilesUpdated: (payload) => {
         emitEvent('filesUpdated', {
           sessionID: payload.sessionID,
@@ -89,21 +120,21 @@ export default Plugin.define({
     });
 
     const jev = await registerJev(ctx, bus, {
+      sessionEvents,
+      isSessionRunning,
       onJevUpdated: (snapshot) => {
         emitEvent('jevUpdated', { ...snapshot });
-      },
-    });
-
-    const visual = await registerVisualContext(ctx, {
-      onVisualUpdated: (snapshot) => {
-        emitEvent('visualUpdated', { ...snapshot });
       },
     });
 
     const rpcRegistration = await ctx.rpc.register(SideroomRpc, {
       tuiAttach: async (input) => {
         const clientId = readStringField(input, 'clientId');
-        tuiPresence.attach(clientId);
+        const activeSessionID = readStringField(input, 'activeSessionID');
+        tuiPresence.attach(
+          clientId,
+          activeSessionID.length > 0 ? activeSessionID : undefined,
+        );
         return { ok: true };
       },
       tuiDetach: async (input) => {
@@ -153,43 +184,8 @@ export default Plugin.define({
       retryJev: async () => {
         return toJsonRecord(jev.retry());
       },
-      getVisualState: async (input) => {
-        const sessionID = readStringField(input, 'sessionID');
-        return toJsonRecord(await visual.getState(sessionID));
-      },
-      pairVisual: async (input) => {
-        const sessionID = readStringField(input, 'sessionID');
-        return toJsonRecord(await visual.pair(sessionID));
-      },
-      stopVisual: async (input) => {
-        const sessionID = readStringField(input, 'sessionID');
-        return toJsonRecord(await visual.stop(sessionID));
-      },
-      clearVisual: async (input) => {
-        const sessionID = readStringField(input, 'sessionID');
-        return toJsonRecord(await visual.clear(sessionID));
-      },
-      chooseVisualCandidate: async (input) => {
-        const payload = input as {
-          readonly sessionID: string;
-          readonly selectionId: string;
-          readonly candidatePath?: string;
-          readonly startLine?: number;
-          readonly endLine?: number;
-          readonly remove?: boolean;
-        };
-        return toJsonRecord(await visual.chooseCandidate(payload));
-      },
-      discoverVisualProjects: async () => {
-        return toJsonRecord({ discovery: visual.discoverProjects() });
-      },
-      associateVisualProject: async (input) => {
-        const sessionID = readStringField(input, 'sessionID');
-        const project = readStringField(input, 'project');
-        const page = readStringField(input, 'page');
-        return toJsonRecord(
-          await visual.associateProject({ sessionID, project, page }),
-        );
+      getConfigWarnings: async () => {
+        return toJsonRecord({ warnings: configWarnings });
       },
     });
 
@@ -199,8 +195,8 @@ export default Plugin.define({
 
     return async () => {
       tuiPresence.clear();
+      sessionEvents.dispose();
       jev.dispose();
-      await visual.dispose();
       await rpcRegistration.dispose();
     };
   },
