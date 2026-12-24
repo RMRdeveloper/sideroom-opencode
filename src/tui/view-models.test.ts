@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  boardStatusColor,
   clampScrollOffset,
   digitOptionIndex,
   fileHref,
@@ -10,6 +11,7 @@ import {
   formatCompactFiles,
   formatJevFooterLabel,
   formatVisibleRange,
+  modifiedFileColor,
   scrollOffsetBy,
 } from './view-models.ts';
 
@@ -160,5 +162,149 @@ describe('TUI view-models', () => {
     assert.equal(digitOptionIndex('5', 4), undefined);
     assert.equal(digitOptionIndex('0', 4), undefined);
     assert.equal(digitOptionIndex('12', 4), undefined);
+    assert.equal(digitOptionIndex('', 4), undefined);
+    assert.equal(digitOptionIndex('/', 4), undefined);
+    assert.equal(digitOptionIndex(':', 4), undefined);
+    assert.equal(digitOptionIndex('9', 9), 8);
+    assert.equal(digitOptionIndex('9', 8), undefined);
+  });
+
+  it('handles empty compact views, every status glyph, and overflow hints', () => {
+    assert.deepEqual(formatCompactBoard([]), {
+      visible: [],
+      hiddenCount: 0,
+      overflowHint: undefined,
+    });
+    assert.deepEqual(formatCompactFiles('/repo', []), {
+      visible: [],
+      hiddenCount: 0,
+      overflowHint: undefined,
+    });
+    const board = formatCompactBoard([
+      { id: 'done', content: 'Done', status: 'completed' },
+      { id: 'drop', content: 'Dropped', status: 'cancelled' },
+      { id: 'wait', content: 'Waiting', status: 'pending' },
+      { id: 'now', content: 'Working', status: 'in_progress' },
+    ]);
+    assert.deepEqual(
+      board.visible.map((row) => [row.id, row.status, row.glyph]),
+      [
+        ['now', 'in_progress', '[•]'],
+        ['wait', 'pending', '[ ]'],
+        ['done', 'completed', '[✓]'],
+        ['drop', 'cancelled', '[-]'],
+      ],
+    );
+    assert.equal(board.hiddenCount, 0);
+    assert.equal(board.overflowHint, undefined);
+  });
+
+  it('labels every Jev state and formats summaries for each status', () => {
+    assert.equal(
+      formatJevFooterLabel({ status: 'quota', model: 'm', calls: 4 }),
+      'jev: quota (4)',
+    );
+    assert.equal(
+      formatJevFooterLabel({ status: 'auth', model: 'm', calls: 2 }),
+      'jev: bad key (F10)',
+    );
+    assert.equal(
+      formatJevFooterLabel({ status: 'unavailable', model: 'm', calls: 7 }),
+      'jev: error (7)',
+    );
+    assert.equal(
+      formatJevFooterLabel({ status: 'noKey', model: 'm', calls: 9 }),
+      'jev: off (F10)',
+    );
+    assert.equal(
+      formatJevFooterLabel({ status: 'rateLimited', model: 'm', calls: 5 }),
+      'jev: paused (5)',
+    );
+    assert.equal(
+      formatJevFooterLabel({ status: 'ready', model: 'm', calls: 3 }),
+      'jev: m (3)',
+    );
+    assert.equal(formatBoardSummary([]), '');
+    assert.equal(
+      formatBoardSummary([
+        { id: 'a', content: 'a', status: 'pending' },
+      ]),
+      '1 queued',
+    );
+    assert.equal(
+      formatBoardSummary([
+        { id: 'a', content: 'a', status: 'completed' },
+      ]),
+      '1 done',
+    );
+    assert.equal(
+      formatBoardSummary([
+        { id: 'a', content: 'a', status: 'cancelled' },
+      ]),
+      '1 cancelled',
+    );
+    assert.equal(
+      formatBoardSummary([
+        { id: 'a', content: 'a', status: 'in_progress' },
+      ]),
+      '1 active',
+    );
+    assert.equal(
+      formatAnswerSummary({
+        id: 'q',
+        value: 'a',
+        label: 'Alpha',
+        wasCustom: false,
+        outOfScope: false,
+        selections: [],
+      }),
+      'Alpha',
+    );
+  });
+
+  it('maps theme colors for board statuses and modified files', () => {
+    const theme = {
+      text: {
+        faint: 'faint',
+        muted: 'muted',
+        feedback: {
+          warning: { base: 'warning' },
+          success: { base: 'success' },
+          info: { base: 'info' },
+        },
+      },
+    } as never;
+    assert.equal(boardStatusColor(theme, 'in_progress'), 'warning');
+    assert.equal(boardStatusColor(theme, 'cancelled'), 'faint');
+    assert.equal(boardStatusColor(theme, 'pending'), 'muted');
+    assert.equal(boardStatusColor(theme, 'completed'), 'muted');
+    assert.equal(modifiedFileColor(theme, 'write'), 'success');
+    assert.equal(modifiedFileColor(theme, 'edit'), 'info');
+  });
+
+  it('clamps scroll offsets and hides or formats visible ranges at boundaries', () => {
+    assert.equal(clampScrollOffset({ offset: 5, total: -2, limit: 3 }), 0);
+    assert.equal(clampScrollOffset({ offset: 99, total: 5, limit: 0 }), 4);
+    assert.equal(clampScrollOffset({ offset: -4, total: 5, limit: 10 }), 0);
+    assert.equal(
+      scrollOffsetBy({ offset: 0, total: 5, limit: 10, delta: 6 }),
+      0,
+    );
+    assert.equal(
+      formatVisibleRange({ offset: 0, count: 0, total: 10 }),
+      undefined,
+    );
+    assert.equal(
+      formatVisibleRange({ offset: 0, count: 5, total: 0 }),
+      undefined,
+    );
+    assert.equal(
+      formatVisibleRange({ offset: 99, count: 5, total: 20 }),
+      '16–20 of 20',
+    );
+    assert.equal(
+      formatVisibleRange({ offset: -3, count: 5, total: 20 }),
+      '1–5 of 20',
+    );
   });
 });

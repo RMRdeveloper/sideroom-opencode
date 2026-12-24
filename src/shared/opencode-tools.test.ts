@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   appendTextToToolResult,
+  applyPatchHunks,
   extractMutationOperations,
   extractReadOperation,
   extractTextFromToolResult,
@@ -155,5 +156,276 @@ describe('opencode-tools', () => {
         { type: 'text', text: 'Warning: debug' },
       ],
     });
+  });
+
+  it('ignores invalid operation inputs and trims aliased write paths', () => {
+    for (const invalid of [undefined, null, 'x', 42, [], true]) {
+      assert.deepEqual(extractMutationOperations('write', invalid), []);
+      assert.deepEqual(extractMutationOperations('edit', invalid), []);
+      assert.deepEqual(extractMutationOperations('patch', invalid), []);
+      assert.equal(extractReadOperation('read', invalid), undefined);
+    }
+    assert.deepEqual(extractMutationOperations('read', { path: 'a' }), []);
+    assert.deepEqual(extractMutationOperations('write', { path: '  ' }), []);
+    assert.deepEqual(
+      extractMutationOperations('write', { path: 'a.ts', content: 1 }),
+      [],
+    );
+    assert.deepEqual(
+      extractMutationOperations('write', {
+        path: '  src/a.ts  ',
+        text: '',
+      }),
+      [{ kind: 'write', path: 'src/a.ts', content: '' }],
+    );
+    assert.deepEqual(
+      extractMutationOperations('write', {
+        file_path: 'src/alias.ts',
+        text: 'body',
+      }),
+      [{ kind: 'write', path: 'src/alias.ts', content: 'body' }],
+    );
+    assert.deepEqual(
+      extractMutationOperations('write', { path: 42, content: 'x' }),
+      [],
+    );
+  });
+
+  it('handles edit field aliases, replace flags, and malformed edit entries', () => {
+    assert.deepEqual(
+      extractMutationOperations('edit', {
+        path: '  src/a.ts  ',
+        old_string: 'old',
+        new_string: 'new',
+        replace_all: true,
+      }),
+      [
+        {
+          kind: 'edit',
+          path: 'src/a.ts',
+          edits: [{ oldText: 'old', newText: 'new' }],
+          replaceAll: true,
+        },
+      ],
+    );
+    assert.deepEqual(
+      extractMutationOperations('edit', {
+        file_path: 'src/b.ts',
+        oldText: 'a',
+        newText: 'b',
+        replaceAll: true,
+      }),
+      [
+        {
+          kind: 'edit',
+          path: 'src/b.ts',
+          edits: [{ oldText: 'a', newText: 'b' }],
+          replaceAll: true,
+        },
+      ],
+    );
+    assert.deepEqual(
+      extractMutationOperations('edit', {
+        path: 'src/c.ts',
+        edits: [
+          null,
+          { oldText: 1, newText: 'x' },
+          { oldText: 'missing-new' },
+          { oldString: 'a', newString: 'b' },
+          { old_string: 'c', new_string: 'd' },
+        ],
+      }),
+      [
+        {
+          kind: 'edit',
+          path: 'src/c.ts',
+          edits: [
+            { oldText: 'a', newText: 'b' },
+            { oldText: 'c', newText: 'd' },
+          ],
+          replaceAll: false,
+        },
+      ],
+    );
+    assert.deepEqual(
+      extractMutationOperations('edit', {
+        path: 'src/c.ts',
+        edits: [{ oldText: 1, newText: true }],
+      }),
+      [],
+    );
+    assert.deepEqual(
+      extractMutationOperations('edit', { path: 'src/c.ts', edits: [] }),
+      [],
+    );
+    assert.deepEqual(
+      extractMutationOperations('edit', { path: 'src/c.ts', oldText: 'a' }),
+      [],
+    );
+    assert.equal(
+      extractMutationOperations('edit', {
+        path: '  ',
+        oldText: 'a',
+        newText: 'b',
+      }).length,
+      0,
+    );
+  });
+
+  it('parses patch variants, moves, multiple hunks, and skipped markers', () => {
+    const patch = [
+      '*** Begin Patch',
+      '*** Add File:   src/new.ts  ',
+      '+line one',
+      'not a plus line',
+      '+line two',
+      '*** Add File:   ',
+      '+ignored',
+      '*** Delete File:   ',
+      '*** Delete File: src/gone.ts',
+      '*** Update File: old/name.ts',
+      '*** Move to: src/moved.ts',
+      '@@',
+      '*** End of File',
+      ' keep',
+      '-remove',
+      '+add',
+      '@@',
+      '+second',
+      '@@',
+      '*** Update File:   ',
+      ' orphan',
+      '*** End Patch',
+    ].join('\n');
+    assert.deepEqual(extractMutationOperations('patch', { patch }), [
+      {
+        kind: 'write',
+        path: 'src/new.ts',
+        content: 'line one\nline two',
+      },
+      { kind: 'delete', path: 'src/gone.ts' },
+      {
+        kind: 'patch',
+        path: 'src/moved.ts',
+        addedLines: ['add', 'second'],
+        hunks: [
+          {
+            oldLines: ['keep', 'remove'],
+            newLines: ['keep', 'add'],
+          },
+          { oldLines: [], newLines: ['second'] },
+        ],
+      },
+    ]);
+    assert.deepEqual(extractMutationOperations('patch', { text: patch }), extractMutationOperations('patch', { patch }));
+    assert.deepEqual(extractMutationOperations('patch', {}), []);
+    assert.deepEqual(
+      extractMutationOperations('patch', { patchText: 'ordinary text' }),
+      [],
+    );
+  });
+
+  it('extracts partial reads across offset and line-range aliases', () => {
+    assert.deepEqual(
+      extractReadOperation('read', {
+        file_path: '  /tmp/a.ts  ',
+        startLine: 0,
+      }),
+      { path: '/tmp/a.ts', partial: true },
+    );
+    assert.deepEqual(
+      extractReadOperation('read', { path: '/tmp/a.ts', endLine: 5 }),
+      { path: '/tmp/a.ts', partial: true },
+    );
+    assert.equal(extractReadOperation('read', { path: '   ' }), undefined);
+    assert.equal(extractReadOperation('read', {}), undefined);
+    assert.deepEqual(
+      extractReadOperation('read', { path: '/tmp/a.ts', offset: '5' }),
+      { path: '/tmp/a.ts', partial: false },
+    );
+  });
+
+  it('extracts text from arrays, output fallback, and empty results', () => {
+    assert.equal(extractTextFromToolResult({ content: 'x' } as never), 'x');
+    assert.equal(
+      extractTextFromToolResult({
+        content: [
+          { type: 'file', path: '/a' },
+          { type: 'text', text: 'one' },
+          { type: 'text', text: 'two' },
+        ],
+      } as never),
+      'one\ntwo',
+    );
+    assert.equal(extractTextFromToolResult({ content: [] } as never), '');
+    assert.equal(
+      extractTextFromToolResult({ content: {}, output: 'fallback' } as never),
+      'fallback',
+    );
+    assert.equal(
+      extractTextFromToolResult({ content: {}, output: 7 } as never),
+      '',
+    );
+  });
+
+  it('appends text without mutating results and skips empty additions', () => {
+    const original = { content: 'body', output: 'kept' };
+    assert.equal(appendTextToToolResult(original, ''), original);
+    assert.deepEqual(appendTextToToolResult(original, 'extra'), {
+      content: 'body\nextra',
+      output: 'kept',
+    });
+    assert.deepEqual(appendTextToToolResult({ content: '' }, 'extra'), {
+      content: 'extra',
+    });
+    assert.deepEqual(
+      appendTextToToolResult({ content: [{ type: 'text', text: 'one' }] }, 'two'),
+      {
+        content: [
+          { type: 'text', text: 'one' },
+          { type: 'text', text: 'two' },
+        ],
+      },
+    );
+    assert.deepEqual(
+      appendTextToToolResult({ content: 42, output: 'o' } as never, 'extra'),
+      { content: 'extra', output: 'o' },
+    );
+  });
+
+  it('applies patch hunks in order and rejects unmatched hunks', () => {
+    const previous = 'alpha\r\nbeta\r\ngamma\r\ndelta\r\n';
+    assert.equal(applyPatchHunks(previous, []), 'alpha\nbeta\ngamma\ndelta\n');
+    assert.equal(
+      applyPatchHunks(previous, [
+        { oldLines: ['alpha', 'beta'], newLines: ['A', 'B', 'C'] },
+        { oldLines: ['gamma'], newLines: ['G'] },
+      ]),
+      'A\nB\nC\nG\ndelta\n',
+    );
+    assert.equal(
+      applyPatchHunks(previous, [{ oldLines: [], newLines: ['start'] }]),
+      'start\nalpha\nbeta\ngamma\ndelta\n',
+    );
+    assert.equal(
+      applyPatchHunks(previous, [
+        { oldLines: ['delta'], newLines: ['D'] },
+        { oldLines: [], newLines: ['after'] },
+      ]),
+      'alpha\nbeta\ngamma\nD\nafter\n',
+    );
+    assert.equal(
+      applyPatchHunks(previous, [
+        { oldLines: ['missing'], newLines: ['x'] },
+      ]),
+      undefined,
+    );
+    assert.equal(
+      applyPatchHunks('a\nb\n', [
+        { oldLines: ['a'], newLines: ['x'] },
+        { oldLines: ['a'], newLines: ['y'] },
+      ]),
+      undefined,
+    );
   });
 });

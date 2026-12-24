@@ -12,13 +12,19 @@ import {
   isReviewablePath,
   isSensitivePath,
   JEV_GATE_CUTOFF,
+  JEV_GATE_QUESTION,
   JEV_MODEL,
+  JEV_QUESTIONNAIRE_GATE_QUESTION,
   JEV_RULES,
+  JEV_TODO_GATE_QUESTION,
   MAX_STATE_BYTES,
+  MAX_REQUEST_BYTES,
   parseEnvelope,
   readFindings,
   readGate,
+  requestFitsBudget,
   stateFitsBudget,
+  isTestPath,
   VIOLATION_PROBABILITY,
 } from './model.ts';
 
@@ -424,4 +430,455 @@ test('formats batched advisory notes with model and framing', () => {
   assert.match(rendered, /`src\/a\.ts` \[guard-clauses\] p=0\.94/);
   assert.match(rendered, /`src\/b\.ts` \[fail-fast\] p=0\.82/);
   assert.match(rendered, /classifier over the changed code/);
+});
+
+test('defines every review rule with a noul question and substantive criteria', () => {
+  assert.deepEqual(
+    JEV_RULES.map((rule) => rule.id),
+    [
+      'guard-clauses',
+      'fail-fast',
+      'command-query',
+      'null-handling',
+      'immutability',
+      'validate-once',
+      'single-responsibility',
+      'dependency-direction',
+      'comments',
+      'testability',
+      'contract-compatibility',
+      'test-quality',
+      'decomposition-by-intent',
+      'unnecessary-abstraction',
+    ],
+  );
+  for (const rule of [
+    JEV_GATE_QUESTION,
+    JEV_QUESTIONNAIRE_GATE_QUESTION,
+    JEV_TODO_GATE_QUESTION,
+    ...JEV_RULES,
+  ]) {
+    assert.equal(rule.question.type, 'noul');
+    assert.ok(rule.question.instructions.length > 20, rule.id);
+    assert.ok(rule.question.criteria.true.length > 20, rule.id);
+    assert.ok(rule.question.criteria.false.length > 20, rule.id);
+  }
+});
+
+test('detects sensitive path segments without matching unrelated names', () => {
+  for (const path of [
+    'src/secret.ts',
+    'src/my-secret.ts',
+    'src/credential.ts',
+    'src/credentials.ts',
+    'src/password.ts',
+    'src/token.ts',
+    'src/tokenizer.ts',
+    'src/privateKey.ts',
+    'src/private-key.ts',
+    'src/apiKey.ts',
+    'src/api-key.ts',
+    'src/authKey.ts',
+    'src/auth-key.ts',
+    'src/.env',
+    'src/env.ts',
+    'src/my_env.ts',
+    'src/private.ts',
+  ]) {
+    assert.equal(isSensitivePath(path), true, path);
+  }
+  for (const path of [
+    'src/orders/checkout.ts',
+    'src/public.ts',
+    'src/keyboard.ts',
+    'src/monkey.ts',
+    'src/author.ts',
+    'src/keys.ts',
+    './src/../public.ts',
+    'src//public.ts',
+    'src/public.ts',
+  ]) {
+    assert.equal(isSensitivePath(path), false, path);
+  }
+});
+
+test('identifies test paths across directories, suffixes, and platform cases', () => {
+  for (const path of [
+    'src/__tests__/a.ts',
+    'src/test/a.ts',
+    'src/tests/a.ts',
+    'src/spec/a.ts',
+    'src/specs/a.ts',
+    'a.test.ts',
+    'a.spec.ts',
+    'a-test.ts',
+    'a_spec.py',
+    'a_test.py',
+    'test_a.ts',
+    'src/test_a.ts',
+    'src/MyTest.java',
+  ]) {
+    assert.equal(isTestPath(path), true, path);
+  }
+  for (const path of [
+    'src/contest/a.ts',
+    'src/testing/a.ts',
+    'src/test.ts',
+    'src/attest.ts',
+    'src/testa.ts',
+    'src/test-a.ts',
+    'src/__test__/a.ts',
+    'src/MyTest.java.bak',
+    'src/mainTest.ts',
+    'a.test',
+    'src/foo_test',
+  ]) {
+    assert.equal(isTestPath(path), false, path);
+  }
+});
+
+test('sorts tied findings by rule id and accepts zero and one probabilities', () => {
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: {
+          'guard-clauses': { noul: 0.9 },
+          'fail-fast': { noul: 0.9 },
+          'null-handling': { noul: 1 },
+        },
+      },
+      new Set(['guard-clauses', 'fail-fast', 'null-handling']),
+    ),
+    [
+      { ruleId: 'null-handling', probability: 1 },
+      { ruleId: 'fail-fast', probability: 0.9 },
+      { ruleId: 'guard-clauses', probability: 0.9 },
+    ],
+  );
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: {
+          'null-handling': { noul: 1 },
+          'fail-fast': { noul: 0.9 },
+          'guard-clauses': { noul: 0.9 },
+        },
+      },
+      new Set(['guard-clauses', 'fail-fast', 'null-handling']),
+    ).map((finding) => finding.ruleId),
+    ['null-handling', 'fail-fast', 'guard-clauses'],
+  );
+
+  assert.equal(
+    readGate({ model: undefined, answers: { [GATE_RULE_ID]: { noul: 0 } } }),
+    0,
+  );
+  assert.equal(
+    readGate({ model: undefined, answers: { [GATE_RULE_ID]: { noul: 1 } } }),
+    1,
+  );
+  for (const invalid of [-0.01, 1.01, Number.NaN, Infinity, '0.5', null]) {
+    assert.equal(
+      readGate({
+        model: undefined,
+        answers: { [GATE_RULE_ID]: { noul: invalid as number } },
+      }),
+      undefined,
+    );
+  }
+  assert.equal(readGate({ model: undefined, answers: undefined }), undefined);
+  assert.equal(readGate({ model: undefined, answers: {} }), undefined);
+
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: {
+          [GATE_RULE_ID]: { noul: 0 },
+          'guard-clauses': { noul: 0 },
+        },
+      },
+      new Set([GATE_RULE_ID, 'guard-clauses']),
+      { gate: 0, cutoff: 0 },
+    ),
+    [{ ruleId: 'guard-clauses', probability: 0 }],
+  );
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: { [GATE_RULE_ID]: { noul: 0.95 } },
+      },
+      new Set([GATE_RULE_ID, 'guard-clauses']),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: { [GATE_RULE_ID]: { noul: 0.1 } },
+      },
+      new Set([GATE_RULE_ID, 'guard-clauses']),
+    ),
+    [],
+  );
+});
+
+test('parses envelopes with malformed answers and missing models safely', () => {
+  assert.deepEqual(
+    parseEnvelope(
+      '{"model":7,"answers":{"skip":null,"bad":{"noul":"0"},"zero":{"noul":0},"one":{"noul":1},"num":5}}',
+    ),
+    {
+      model: undefined,
+      answers: {
+        zero: { noul: 0 },
+        one: { noul: 1 },
+      },
+    },
+  );
+  assert.deepEqual(parseEnvelope('{"answers":null}'), {
+    model: undefined,
+    answers: undefined,
+  });
+  assert.deepEqual(parseEnvelope('{"answers":[]}'), {
+    model: undefined,
+    answers: {},
+  });
+  assert.equal(parseEnvelope('null'), undefined);
+  assert.equal(parseEnvelope('42'), undefined);
+  assert.equal(parseEnvelope('{broken'), undefined);
+});
+
+test('formats findings and notes with and without a model', () => {
+  const noModel = formatFindings('src/a.ts', [
+    { ruleId: 'fail-fast', probability: 0.8 },
+  ]);
+  assert.match(noModel, /^Sideroom Jev review flagged src\/a\.ts \(advisory, never a gate\):/);
+  assert.match(noModel, /- \[fail-fast\] Jev sees a likely problem here \(confidence 0\.80\)\./);
+
+  const withModel = formatFindings(
+    'src/b.ts',
+    [
+      { ruleId: 'guard-clauses', probability: 0.95 },
+      { ruleId: 'fail-fast', probability: 0.81 },
+    ],
+    'jev-model',
+  );
+  assert.match(withModel, /^Sideroom Jev review flagged src\/b\.ts \(model jev-model, advisory, never a gate\):/);
+  assert.match(withModel, /\[guard-clauses\].*confidence 0\.95/);
+  assert.match(withModel, /\[fail-fast\].*confidence 0\.81/);
+
+  const notesWithoutModel = formatJevNotes([
+    {
+      path: 'src/a.ts',
+      ruleId: 'guard-clauses',
+      probability: 0.9,
+      model: undefined,
+      dependencies: [],
+    },
+  ]);
+  assert.match(notesWithoutModel, /^Sideroom Jev review \(advisory, never a gate\):/);
+  assert.doesNotMatch(notesWithoutModel, /model/);
+  const notesWithLaterModel = formatJevNotes([
+    {
+      path: 'src/a.ts',
+      ruleId: 'guard-clauses',
+      probability: 0.9,
+      model: undefined,
+      dependencies: [],
+    },
+    {
+      path: 'src/b.ts',
+      ruleId: 'fail-fast',
+      probability: 0.8,
+      model: 'jev-2',
+      dependencies: [],
+    },
+  ]);
+  assert.match(notesWithLaterModel, /Sideroom Jev review \(model jev-2, advisory, never a gate\):/);
+});
+
+test('checks exact state, question, and request byte budgets', () => {
+  const question = {
+    type: 'noul',
+    instructions: 'instructions',
+    criteria: { true: 'true reason', false: 'false reason' },
+  } as const;
+  const questionBytes = Buffer.byteLength(JSON.stringify(question));
+  const stateLength = MAX_STATE_BYTES - questionBytes - 2;
+  const exactState = {
+    model: 'm',
+    state: 'x'.repeat(stateLength),
+    questions: { q: question },
+  };
+  assert.equal(
+    Buffer.byteLength(JSON.stringify(exactState.state)) + questionBytes,
+    MAX_STATE_BYTES,
+  );
+  assert.equal(requestFitsBudget(exactState), true);
+  assert.equal(
+    requestFitsBudget({
+      ...exactState,
+      state: 'x'.repeat(stateLength + 1),
+    }),
+    false,
+  );
+  assert.equal(
+    requestFitsBudget({
+      model: 'm',
+      state: 'x'.repeat(MAX_STATE_BYTES - 1),
+      questions: {},
+    }),
+    false,
+  );
+  assert.equal(
+    requestFitsBudget({
+      model: 'm',
+      state: 'x'.repeat(MAX_STATE_BYTES - 2),
+      questions: {},
+    }),
+    true,
+  );
+
+  const smallQuestion = {};
+  const nearLimit = MAX_STATE_BYTES - 3;
+  const variableState = {
+    model: 'm',
+    state: 'x'.repeat(nearLimit - 2),
+    questions: { small: smallQuestion as never, large: question },
+  };
+  assert.equal(
+    Buffer.byteLength(JSON.stringify(variableState.state)) +
+      Buffer.byteLength(JSON.stringify(smallQuestion)),
+    MAX_STATE_BYTES - 1,
+  );
+  assert.equal(requestFitsBudget(variableState), false);
+  assert.equal(
+    requestFitsBudget({
+      ...variableState,
+      questions: { small: smallQuestion as never },
+    }),
+    true,
+  );
+  assert.equal(
+    requestFitsBudget({
+      ...variableState,
+      questions: { large: question, small: smallQuestion as never },
+    }),
+    false,
+  );
+
+  const baseRequest = {
+    model: '',
+    state: 's',
+    questions: { q: smallQuestion as never },
+  };
+  const baseBytes = Buffer.byteLength(JSON.stringify(baseRequest));
+  const exactModel = 'm'.repeat(MAX_REQUEST_BYTES - baseBytes);
+  const exactRequest = { ...baseRequest, model: exactModel };
+  assert.equal(
+    Buffer.byteLength(JSON.stringify(exactRequest)),
+    MAX_REQUEST_BYTES,
+  );
+  assert.equal(requestFitsBudget(exactRequest), true);
+  assert.equal(
+    requestFitsBudget({ ...exactRequest, model: `${exactModel}m` }),
+    false,
+  );
+  const edited = buildFileState('src/a.ts', 'x', 'edit', []);
+  assert.equal(stateFitsBudget(edited, 'x'.repeat(MAX_REQUEST_BYTES)), false);
+});
+
+test('includes comment and test-quality rules only when their evidence exists', () => {
+  const blockComment = buildRequestBody(
+    buildFileState('src/a.ts', '/* comment */', 'edit', [
+      { line: 1, text: '/* comment */' },
+    ]),
+  );
+  assert.ok(blockComment.questions.comments);
+  const hashComment = buildRequestBody(
+    buildFileState('src/a.py', '# comment', 'edit', [
+      { line: 1, text: '# comment' },
+    ]),
+  );
+  assert.ok(hashComment.questions.comments);
+  const slashesInCode = buildRequestBody(
+    buildFileState('src/a.ts', 'const url = "https://x";', 'edit', [
+      { line: 1, text: 'const url = "https://x";' },
+    ]),
+  );
+  assert.ok(slashesInCode.questions.comments);
+
+  const consumerTest = buildRequestBody(
+    buildFileState('src/a.ts', 'export const a = 1;', 'edit', [], [
+      {
+        path: 'src/__tests__/a.test.ts',
+        body: "import '../a';",
+        relation: 'consumer',
+      },
+    ]),
+  );
+  assert.equal(consumerTest.questions['contract-compatibility'], undefined);
+
+  const testFileWithProduction = buildRequestBody(
+    buildFileState('src/__tests__/a.test.ts', 'assert.ok(a);', 'edit', [], [
+      {
+        path: 'src/a.ts',
+        body: 'export const a = 1;',
+        relation: 'imported',
+      },
+    ]),
+  );
+  assert.ok(testFileWithProduction.questions['test-quality']);
+
+  const testFileWithoutProduction = buildRequestBody(
+    buildFileState('src/__tests__/a.test.ts', 'assert.ok(a);', 'edit', [], [
+      {
+        path: 'src/__tests__/helper.ts',
+        body: 'export const helper = 1;',
+        relation: 'imported',
+      },
+    ]),
+  );
+  assert.equal(testFileWithoutProduction.questions['test-quality'], undefined);
+
+  const productionWithTest = buildRequestBody(
+    buildFileState('src/a.ts', 'export const a = 1;', 'edit', [], [
+      {
+        path: 'src/__tests__/a.test.ts',
+        body: 'assert.ok(a);',
+        relation: 'test',
+      },
+    ]),
+  );
+  assert.ok(productionWithTest.questions['test-quality']);
+});
+
+test('distinguishes supported reviewable paths from generic or sensitive paths', () => {
+  for (const path of [
+    'src/a.ts',
+    'src/a.tsx',
+    'src/a.js',
+    'src/a.py',
+    'src/a.go',
+    'src/a.rs',
+    'src/a.java',
+    'src/a.php',
+  ]) {
+    assert.equal(isReviewablePath(path), true, path);
+  }
+  for (const path of [
+    'README.md',
+    'config.yaml',
+    'src/secret.ts',
+    '.hidden/a.ts',
+    'src/my_token.go',
+    'src/privateKey.java',
+  ]) {
+    assert.equal(isReviewablePath(path), false, path);
+  }
 });

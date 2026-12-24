@@ -5,6 +5,7 @@ import {
   buildAskReview,
   buildBoardReview,
   completedItems,
+  completionIds,
   createWorkflowEvidence,
   recordFileEvidence,
   resetWorkflowEvidence,
@@ -116,6 +117,43 @@ test('does not reconsider untouched completed tasks and passes custom model thro
     evidence,
     buildFileState('src/storage.ts', 'export const save = () => true;', 'edit', []),
   );
+  const first = buildBoardReview({ items: completed, evidence });
+  assert.ok(first);
+  const changed = [{ ...completed[0]!, content: 'Implement storage v2' }];
+  assert.ok(buildBoardReview({ items: changed, evidence }));
+  assert.equal(buildBoardReview({ items: changed, evidence }), undefined);
+
+  resetWorkflowEvidence(evidence);
+  recordFileEvidence(
+    evidence,
+    buildFileState('src/huge.ts', 'x'.repeat(70_000), 'edit', []),
+  );
+  assert.equal(buildBoardReview({ items: changed, evidence }), undefined);
+
+  resetWorkflowEvidence(evidence);
+  const samePath = buildFileState(
+    'src/same.ts',
+    'export const first = 1;',
+    'edit',
+    [],
+  );
+  recordFileEvidence(evidence, samePath);
+  recordFileEvidence(
+    evidence,
+    buildFileState('src/same.ts', 'export const second = 2;', 'write', []),
+  );
+  assert.equal(evidence.files.size, 1);
+  assert.equal(evidence.partial, false);
+  assert.equal(
+    evidence.files.get('src/same.ts')?.file.body,
+    'export const second = 2;',
+  );
+
+  resetWorkflowEvidence(evidence);
+  recordFileEvidence(
+    evidence,
+    buildFileState('src/storage.ts', 'export const save = () => true;', 'edit', []),
+  );
   const request = buildBoardReview({
     items: completed,
     evidence,
@@ -137,5 +175,48 @@ test('does not reconsider untouched completed tasks and passes custom model thro
       changedIds: new Set(['other']),
     }),
     undefined,
+  );
+});
+
+test('extracts newly completed board ids from valid propose and update calls', () => {
+  assert.equal(completionIds(null).size, 0);
+  assert.equal(completionIds({}).size, 0);
+  assert.equal(completionIds({ action: 'update', patches: [] }).size, 0);
+  assert.deepEqual(
+    [
+      ...completionIds({
+        action: 'propose',
+        items: [
+          { id: 'done', content: 'Done', status: 'completed' },
+          { id: 'next', content: 'Next', status: 'in_progress' },
+          { id: 'later', content: 'Later', status: 'pending' },
+          { id: 'drop', content: 'Dropped', status: 'cancelled' },
+        ],
+      }),
+    ],
+    ['done'],
+  );
+  assert.deepEqual(
+    [
+      ...completionIds({
+        action: 'update',
+        patches: [
+          { id: 'a', status: 'completed' },
+          { id: 'b', content: 'Changed wording' },
+          { id: 'c', status: 'pending' },
+          { id: 'd', status: 'cancelled' },
+        ],
+      }),
+    ],
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    [
+      ...completionIds({
+        action: 'propose',
+        items: JSON.stringify(completed),
+      }),
+    ],
+    ['build'],
   );
 });

@@ -178,6 +178,76 @@ test('keeps one review at a time by default', async () => {
   assert.deepEqual(started, ['one', 'two']);
 });
 
+test('invalidates queued and running jobs by key and ignores failures after cancel', async () => {
+  const queue = new JevReviewQueue();
+  const gate = deferred();
+  const started = deferred();
+  const ran: string[] = [];
+  let activeSignal: AbortSignal | undefined;
+  queue.enqueue({
+    key: 'active',
+    run: async (signal) => {
+      activeSignal = signal;
+      started.release();
+      await gate.promise;
+      throw new Error('late failure after abort');
+    },
+  });
+  await started.promise;
+  queue.enqueue({
+    key: 'queued',
+    dependencies: ['dep'],
+    run: async () => {
+      ran.push('queued');
+    },
+  });
+  queue.invalidate('queued');
+  queue.invalidate('dep');
+  queue.invalidate('unrelated');
+  queue.cancel();
+  assert.equal(activeSignal?.aborted, true);
+  gate.release();
+  await queue.drain();
+  assert.deepEqual(ran, []);
+});
+
+test('clamps concurrency limits, returns from pre-aborted drains, and releases waiting jobs', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await new JevReviewQueue().drain(undefined, controller.signal);
+
+  const queue = new JevReviewQueue(() => 0);
+  const gate = deferred();
+  const started: string[] = [];
+  queue.enqueue({
+    key: 'first',
+    run: async () => {
+      started.push('first');
+      await gate.promise;
+    },
+  });
+  queue.enqueue({
+    key: 'second',
+    run: async () => {
+      started.push('second');
+    },
+  });
+  await tick();
+  assert.deepEqual(started, ['first']);
+  gate.release();
+  await queue.drain();
+  assert.deepEqual(started, ['first', 'second']);
+
+  const failing = new JevReviewQueue();
+  failing.enqueue({
+    key: 'fail',
+    run: async () => {
+      throw new Error('boom');
+    },
+  });
+  await assert.rejects(failing.drain(), /Jev background review failed/);
+});
+
 function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }

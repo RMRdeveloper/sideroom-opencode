@@ -5,9 +5,14 @@ import {
   formatBoardBlock,
   parseTodoParams,
   prepareTodoArguments,
+  TODO_ACTION,
+  TODO_STATUS,
+  TOOL_NAME,
   type TodoItem,
   type TodoParams,
+  TodoParamsSchema,
   TodoToolParametersSchema,
+  UI_UNAVAILABLE,
 } from './model.ts';
 
 const board: readonly TodoItem[] = [
@@ -31,6 +36,66 @@ test('keeps the registered tool schema a top-level object for Claude Code', () =
     'items',
     'patches',
   ]);
+  assert.equal(TOOL_NAME, 'sideroom_todo');
+  assert.equal(
+    UI_UNAVAILABLE,
+    'Error: A board proposal needs the interactive window, and this run has none. Use update to change individual items, or run OpenCode in the TUI.',
+  );
+  assert.deepEqual(TODO_ACTION, { propose: 'propose', update: 'update' });
+  assert.deepEqual(TODO_STATUS, {
+    pending: 'pending',
+    inProgress: 'in_progress',
+    completed: 'completed',
+    cancelled: 'cancelled',
+  });
+  const serialized = JSON.parse(JSON.stringify(TodoToolParametersSchema));
+  assert.equal(
+    serialized.properties.items.description,
+    'Full board for propose, at most 20 items',
+  );
+  assert.equal(serialized.properties.items.maxItems, 20);
+  assert.equal(
+    serialized.properties.items.items.required.join(','),
+    'id,content,status',
+  );
+  assert.deepEqual(
+    serialized.properties.items.items.properties.id,
+    {
+      type: 'string',
+      description: 'Short stable id for this item, for example auth',
+    },
+  );
+  assert.deepEqual(
+    serialized.properties.items.items.properties.content,
+    {
+      type: 'string',
+      description: 'What this task will do, in everyday words',
+    },
+  );
+  assert.deepEqual(
+    serialized.properties.items.items.properties.status.anyOf.map(
+      (entry: { const: string }) => entry.const,
+    ),
+    ['pending', 'in_progress', 'completed', 'cancelled'],
+  );
+  assert.equal(
+    serialized.properties.patches.description,
+    'Changes to apply for update, one per item id',
+  );
+  assert.equal(serialized.properties.patches.minItems, 1);
+  assert.equal(
+    serialized.properties.patches.items.properties.id.description,
+    'Id of the item to change',
+  );
+  assert.equal(
+    serialized.properties.patches.items.properties.content.description,
+    'New wording for the task, replacing the old one',
+  );
+  assert.deepEqual(serialized.properties.action.anyOf, [
+    { type: 'string', const: 'propose' },
+    { type: 'string', const: 'update' },
+  ]);
+  assert.equal(Array.isArray(JSON.parse(JSON.stringify(TodoParamsSchema)).anyOf), true);
 });
 
 test('normalizes proposed ids and content while preserving caller ids and order', () => {

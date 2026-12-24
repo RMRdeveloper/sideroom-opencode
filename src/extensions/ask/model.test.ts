@@ -2,15 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   type AskParams,
+  AskParamsSchema,
   CUSTOM_LABEL,
   CUSTOM_VALUE,
   formatAnswerLines,
+  MULTIPLE_SELECTION_MODE,
   normalizeNote,
   normalizeQuestions,
+  NOTE_PREFIX,
   OUT_OF_SCOPE_LABEL,
+  OUT_OF_SCOPE_VALUE,
   parseAskParams,
   prepareAskArguments,
   renderOptions,
+  SINGLE_SELECTION_MODE,
+  TOOL_NAME,
+  UI_UNAVAILABLE,
 } from './model.ts';
 
 const MAX_QUESTIONS = 4;
@@ -539,4 +546,224 @@ test('formats every selection of a multiple-selection answer', () => {
   assert.deepEqual(lines, [
     'Concerns: user selected: 1. Performance, 2. Accessibility',
   ]);
+});
+
+test('exposes stable constants and strict questionnaire schema metadata', () => {
+  assert.equal(TOOL_NAME, 'sideroom_ask');
+  assert.equal(OUT_OF_SCOPE_VALUE, 'Out of scope');
+  assert.equal(OUT_OF_SCOPE_LABEL, 'Out of scope');
+  assert.equal(CUSTOM_VALUE, '__other__');
+  assert.equal(CUSTOM_LABEL, 'Write a custom answer');
+  assert.equal(
+    UI_UNAVAILABLE,
+    'Error: These questions need the interactive window, and this run has none. Ask the user in ordinary conversation instead, or run OpenCode in the TUI and try again.',
+  );
+  assert.equal(SINGLE_SELECTION_MODE, 'single');
+  assert.equal(MULTIPLE_SELECTION_MODE, 'multiple');
+  assert.equal(NOTE_PREFIX, 'Note: ');
+  assert.deepEqual(JSON.parse(JSON.stringify(AskParamsSchema)), {
+    type: 'object',
+    required: ['questions'],
+    properties: {
+      questions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['id', 'prompt', 'options'],
+          properties: {
+            id: {
+              type: 'string',
+              description: 'Unique identifier for this question',
+            },
+            label: {
+              type: 'string',
+              maxLength: 16,
+              description:
+                "Short tab label, at most 16 characters, for example 'Scope' (defaults to Q1, Q2)",
+            },
+            prompt: {
+              type: 'string',
+              description: 'The full question the user reads',
+            },
+            options: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['value', 'label'],
+                properties: {
+                  value: {
+                    type: 'string',
+                    description: 'The value returned when selected',
+                  },
+                  label: {
+                    type: 'string',
+                    maxLength: 60,
+                    description:
+                      'Label shown for this option, at most 60 characters',
+                  },
+                  description: {
+                    type: 'string',
+                    description:
+                      'Optional line under the label that helps the user decide',
+                  },
+                },
+              },
+              minItems: 2,
+              maxItems: 4,
+              description: 'Two to 4 mutually exclusive options',
+            },
+            selectionMode: {
+              anyOf: [
+                { type: 'string', const: 'single' },
+                { type: 'string', const: 'multiple' },
+              ],
+              description:
+                "'single' (default) answers with one option; 'multiple' answers with one or more",
+            },
+            recommendationIndex: {
+              type: 'integer',
+              minimum: 0,
+              description:
+                "Required for a 'single' question: the index of the option you recommend",
+            },
+            recommendedIndices: {
+              type: 'array',
+              items: { type: 'integer', minimum: 0 },
+              minItems: 1,
+              description:
+                "Required for a 'multiple' question: the indexes of the options you recommend, at least one",
+            },
+          },
+        },
+        minItems: 1,
+        maxItems: 4,
+        description: 'One to 4 questions to ask the user in this batch',
+      },
+    },
+  });
+});
+
+test('fills default labels and normalizes missing recommendation fields', () => {
+  const options = [
+    { value: 'a', label: 'A' },
+    { value: 'b', label: 'B' },
+  ];
+  const questions = normalizeQuestions([
+    { id: 'one', prompt: 'First', options, recommendationIndex: 1 },
+    { id: 'two', label: '  ', prompt: 'Second', options },
+    {
+      id: 'three',
+      label: 'Third',
+      prompt: 'Third',
+      options,
+      selectionMode: 'multiple',
+      recommendedIndices: [1],
+    },
+  ] as AskParams['questions']);
+  assert.deepEqual(
+    questions.map((question) => ({
+      id: question.id,
+      label: question.label,
+      mode: question.selectionMode,
+      recommended: question.recommendedIndices,
+    })),
+    [
+      { id: 'one', label: 'Q1', mode: 'single', recommended: [1] },
+      { id: 'two', label: 'Q2', mode: 'single', recommended: [] },
+      { id: 'three', label: 'Third', mode: 'multiple', recommended: [1] },
+    ],
+  );
+});
+
+test('formats missing-question, plain, and note-free answers safely', () => {
+  assert.deepEqual(
+    formatAnswerLines({
+      questions: [],
+      answers: [
+        {
+          id: 'missing-out',
+          value: OUT_OF_SCOPE_VALUE,
+          label: OUT_OF_SCOPE_LABEL,
+          wasCustom: false,
+          outOfScope: true,
+        },
+        {
+          id: 'missing-custom',
+          value: 'custom',
+          label: 'custom text',
+          wasCustom: true,
+          outOfScope: false,
+        },
+        {
+          id: 'missing-plain',
+          value: 'a',
+          label: 'Option A',
+          wasCustom: false,
+          outOfScope: false,
+        },
+      ],
+    }),
+    [
+      'missing-out: Out of scope',
+      'missing-custom: user wrote: custom text',
+      'missing-plain: user selected: Option A',
+    ],
+  );
+  assert.deepEqual(
+    formatAnswerLines({
+      questions: [],
+      answers: [],
+      note: '   ',
+    }),
+    [],
+  );
+  assert.deepEqual(
+    formatAnswerLines({
+      questions: [],
+      answers: [],
+      note: '  remember this  ',
+    }),
+    ['Note: remember this'],
+  );
+});
+
+test('refuses non-object and invalid wire payloads with the fallback schema message', () => {
+  const fallback =
+    'Error: The sideroom_ask call does not match the schema. Send 1 to 4 questions, each with an id, a prompt, 2 to 4 options and a recommendation.';
+  assert.equal(parseAskParams(null).ok, false);
+  assert.equal(parseAskParams('text').ok, false);
+  assert.equal(parseAskParams(42).ok, false);
+  assert.equal(parseAskParams({ questions: 'not-json' }).ok, false);
+  assert.equal(parseAskParams({ questions: [{}] }).ok, false);
+  const invalid = parseAskParams({ questions: [null] });
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) {
+    assert.equal(invalid.message, fallback);
+  }
+  const invalidWire = parseAskParams({
+    questions: [{ id: 'q', prompt: 'p', options: 'not-json' }],
+  });
+  assert.equal(invalidWire.ok, false);
+  assert.deepEqual(prepareAskArguments(undefined), null);
+  assert.deepEqual(prepareAskArguments([1, undefined]), [1, null]);
+  assert.deepEqual(prepareAskArguments({ nested: undefined }), {
+    nested: undefined,
+  });
+  const encoded = JSON.stringify({
+    questions: [
+      {
+        id: 'q',
+        prompt: 'Pick',
+        options: JSON.stringify([
+          { value: 'a', label: 'A' },
+          { value: 'b', label: 'B' },
+        ]),
+        recommendationIndex: 0,
+      },
+    ],
+  });
+  const valid = parseAskParams({
+    questions: JSON.parse(encoded).questions,
+  });
+  assert.equal(valid.ok, true);
 });

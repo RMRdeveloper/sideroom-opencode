@@ -329,3 +329,309 @@ test('reports invalid JSON and unreadable config files as warnings instead of fa
     assert.equal(loaded.settings.rules.degradeAfter, DEFAULT_SIDEROOM_SETTINGS.rules.degradeAfter);
   });
 });
+
+test('normalizes every valid field and accepts boundary values', () => {
+  const loaded = normalizeSideroomSettings({
+    jevApiKey: 'secret',
+    guidelines: { ttlTurns: 0, gateUnrecognized: true },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      nonTrivialSourceLines: 0,
+      unreviewedDiffLines: 0,
+      unreviewedDiffFiles: 0,
+      subagents: 'inherit',
+    },
+    rules: {
+      blocking: ['explicit-any'],
+      notes: ['comments', 'debug-artifacts', 'suppressed-type-errors'],
+      hints: ['clear-names', 'focused-tests'],
+      degradeAfter: 1,
+      resetAfter: 1,
+    },
+    jev: {
+      endpoint: '  https://example.com/v1/systemone  ',
+      model: '  jev-trimmed  ',
+      cutoff: 0,
+      gate: 1,
+      maxNotes: 0,
+      timeoutMs: 1,
+      maxRelatedFiles: 0,
+      scanForConsumers: true,
+      calibrate: true,
+      reviewQuestions: true,
+      reviewWorkflows: false,
+      reviewPlans: false,
+      concurrency: 4,
+    },
+  });
+  assert.deepEqual(loaded.warnings, []);
+  assert.deepEqual(loaded.settings, {
+    guidelines: { ttlTurns: 0, gateUnrecognized: true },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      nonTrivialSourceLines: 0,
+      unreviewedDiffLines: 0,
+      unreviewedDiffFiles: 0,
+      subagents: 'inherit',
+    },
+    rules: {
+      blocking: ['explicit-any'],
+      notes: ['comments', 'debug-artifacts', 'suppressed-type-errors'],
+      hints: ['clear-names', 'focused-tests'],
+      degradeAfter: 1,
+      resetAfter: 1,
+    },
+    jev: {
+      endpoint: 'https://example.com/v1/systemone',
+      model: 'jev-trimmed',
+      cutoff: 0,
+      gate: 1,
+      maxNotes: 0,
+      timeoutMs: 1,
+      maxRelatedFiles: 0,
+      scanForConsumers: true,
+      calibrate: true,
+      reviewQuestions: true,
+      reviewWorkflows: false,
+      reviewPlans: false,
+      concurrency: 4,
+    },
+  });
+
+  for (const subagents of ['off', 'once', 'inherit'] as const) {
+    const normalized = normalizeSideroomSettings({ review: { subagents } });
+    assert.equal(normalized.settings.review.subagents, subagents);
+    assert.deepEqual(normalized.warnings, []);
+  }
+  const minConcurrency = normalizeSideroomSettings({ jev: { concurrency: 1 } });
+  assert.equal(minConcurrency.settings.jev.concurrency, 1);
+  assert.deepEqual(minConcurrency.warnings, []);
+  const edgeRatios = normalizeSideroomSettings({ jev: { cutoff: 1, gate: 0 } });
+  assert.equal(edgeRatios.settings.jev.cutoff, 1);
+  assert.equal(edgeRatios.settings.jev.gate, 0);
+  assert.deepEqual(edgeRatios.warnings, []);
+  const rulesDeduped = normalizeSideroomSettings({
+    rules: {
+      blocking: ['explicit-any', 'explicit-any', 'comments'],
+      notes: ['comments', 'comments', 'debug-artifacts'],
+      hints: ['comments', 'debug-artifacts', 'comments', 'clear-names'],
+    },
+  });
+  assert.deepEqual(rulesDeduped.settings.rules.blocking, ['explicit-any', 'comments']);
+  assert.deepEqual(rulesDeduped.settings.rules.notes, ['debug-artifacts']);
+  assert.deepEqual(rulesDeduped.settings.rules.hints, ['clear-names']);
+  assert.deepEqual(rulesDeduped.warnings, [
+    'Rule "comments" is listed in more than one rules bucket; keeping the first assignment',
+    'Rule "comments" is listed in more than one rules bucket; keeping the first assignment',
+    'Rule "debug-artifacts" is listed in more than one rules bucket; keeping the first assignment',
+  ]);
+});
+
+test('reports exact warnings for every invalid field in order', () => {
+  const normalized = normalizeSideroomSettings({
+    badTop: true,
+    guidelines: { badGuideline: true, ttlTurns: 'bad', gateUnrecognized: 'bad' },
+    review: {
+      badReview: true,
+      maxPasses: 'bad',
+      skipWhenVerified: 'bad',
+      nonTrivialSourceLines: 'bad',
+      unreviewedDiffLines: 'bad',
+      unreviewedDiffFiles: 'bad',
+      subagents: 'sometimes',
+    },
+    rules: {
+      badRules: true,
+      blocking: 'not-a-list',
+      notes: [123, 'comments'],
+      hints: ['bogus'],
+      degradeAfter: 'bad',
+      resetAfter: 'bad',
+    },
+    jev: {
+      badJev: true,
+      endpoint: 42,
+      model: 42,
+      cutoff: 'bad',
+      gate: 2,
+      maxNotes: 'bad',
+      timeoutMs: 'bad',
+      maxRelatedFiles: 'bad',
+      scanForConsumers: 'bad',
+      calibrate: 'bad',
+      reviewQuestions: 'bad',
+      reviewWorkflows: 'bad',
+      reviewPlans: 'bad',
+      concurrency: 5,
+    },
+  });
+  assert.deepEqual(normalized.settings, DEFAULT_SIDEROOM_SETTINGS);
+  assert.deepEqual(normalized.warnings, [
+    'Unknown sideroom.json key: badTop',
+    'Unknown guidelines key: badGuideline',
+    'Unknown review key: badReview',
+    'Unknown rules key: badRules',
+    'Unknown jev key: badJev',
+    'rules.blocking must be a list of rule ids',
+    'rules.notes contains an unknown rule: 123',
+    'rules.hints contains an unknown rule: bogus',
+    'guidelines.ttlTurns must be a non-negative integer',
+    'guidelines.gateUnrecognized must be a boolean',
+    'review.maxPasses must be a positive integer',
+    'review.skipWhenVerified must be a boolean',
+    'review.nonTrivialSourceLines must be a non-negative integer',
+    'review.unreviewedDiffLines must be a non-negative integer',
+    'review.unreviewedDiffFiles must be a non-negative integer',
+    'review.subagents must be one of: off, once, inherit',
+    'rules.degradeAfter must be a positive integer',
+    'rules.resetAfter must be a positive integer',
+    'jev.endpoint must be a valid http or https URL',
+    'jev.model must be a non-empty string',
+    'jev.cutoff must be a number between 0 and 1',
+    'jev.gate must be a number between 0 and 1',
+    'jev.maxNotes must be a non-negative integer',
+    'jev.timeoutMs must be a positive integer',
+    'jev.maxRelatedFiles must be a non-negative integer',
+    'jev.scanForConsumers must be a boolean',
+    'jev.calibrate must be a boolean',
+    'jev.reviewQuestions must be a boolean',
+    'jev.reviewWorkflows must be a boolean',
+    'jev.reviewPlans must be a boolean',
+    'jev.concurrency must be an integer between 1 and 4',
+  ]);
+
+  const invalidSections = normalizeSideroomSettings({
+    guidelines: 'bad',
+    review: 1,
+    rules: [],
+    jev: true,
+  });
+  assert.deepEqual(invalidSections.warnings, [
+    'guidelines must be an object',
+    'review must be an object',
+    'rules must be an object',
+    'jev must be an object',
+  ]);
+});
+
+test('validates field types, boundaries, URLs, roots, and merges option objects', () => {
+  const invalidTypes = normalizeSideroomSettings({
+    guidelines: { gateUnrecognized: null },
+    review: { subagents: 7 },
+    rules: {
+      blocking: [true],
+      notes: [null],
+      hints: [{}],
+      degradeAfter: 0,
+      resetAfter: 1.5,
+    },
+    jev: {
+      endpoint: 'http://',
+      model: true,
+      cutoff: Number.NaN,
+      gate: Number.POSITIVE_INFINITY,
+      maxNotes: -1,
+      timeoutMs: 0,
+      maxRelatedFiles: 1.5,
+      scanForConsumers: [],
+      calibrate: 'true',
+      reviewQuestions: 1,
+      reviewWorkflows: null,
+      reviewPlans: {},
+      concurrency: 0,
+    },
+  });
+  assert.deepEqual(invalidTypes.settings, DEFAULT_SIDEROOM_SETTINGS);
+  assert.ok(invalidTypes.warnings.includes('rules.blocking contains an unknown rule: true'));
+  assert.ok(invalidTypes.warnings.includes('rules.notes contains an unknown rule: null'));
+  assert.ok(invalidTypes.warnings.includes('rules.hints contains an unknown rule: [object Object]'));
+  assert.ok(invalidTypes.warnings.includes('review.subagents must be one of: off, once, inherit'));
+  assert.ok(invalidTypes.warnings.includes('jev.concurrency must be an integer between 1 and 4'));
+  assert.ok(invalidTypes.warnings.includes('jev.cutoff must be a number between 0 and 1'));
+  assert.ok(invalidTypes.warnings.includes('jev.gate must be a number between 0 and 1'));
+  assert.ok(invalidTypes.warnings.includes('review.subagents must be one of: off, once, inherit'));
+
+  for (const endpoint of ['ftp://example.com/x', 'file:///tmp/x']) {
+    const normalized = normalizeSideroomSettings({ jev: { endpoint } });
+    assert.deepEqual(normalized.warnings, [
+      'jev.endpoint must be a valid http or https URL',
+    ]);
+  }
+  const badUrl = normalizeSideroomSettings({ jev: { endpoint: 'https://' } });
+  assert.deepEqual(badUrl.warnings, [
+    'jev.endpoint must be a valid http or https URL',
+  ]);
+
+  withTempDir((directory) => {
+    const configPath = sideroomConfigPath(directory);
+    writeFileSync(configPath, '[]');
+    assert.equal(readRawConfigObject(configPath), undefined);
+    assert.deepEqual(loadSideroomConfig(configPath), {
+      settings: DEFAULT_SIDEROOM_SETTINGS,
+      warnings: ['sideroom.json root must be a JSON object'],
+    });
+
+    writeFileSync(configPath, '{broken');
+    assert.equal(readRawConfigObject(configPath), undefined);
+    assert.deepEqual(loadSideroomConfig(configPath), {
+      settings: DEFAULT_SIDEROOM_SETTINGS,
+      warnings: ['sideroom.json is not valid JSON'],
+    });
+
+    const unreadable = loadSideroomConfig(directory);
+    assert.equal(unreadable.warnings.length, 1);
+    assert.match(unreadable.warnings[0] ?? '', /^Cannot read sideroom\.json:/);
+
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        guidelines: { ttlTurns: 4 },
+        review: { maxPasses: 3 },
+      }),
+    );
+    const merged = loadSideroomConfig(configPath, {
+      guidelines: { gateUnrecognized: true },
+      review: { skipWhenVerified: false },
+      jev: { model: 'override-model' },
+    });
+    assert.equal(merged.settings.guidelines.ttlTurns, 4);
+    assert.equal(merged.settings.guidelines.gateUnrecognized, true);
+    assert.equal(merged.settings.review.maxPasses, 3);
+    assert.equal(merged.settings.review.skipWhenVerified, false);
+    assert.equal(merged.settings.jev.model, 'override-model');
+    assert.deepEqual(merged.warnings, []);
+
+    const replaced = loadSideroomConfig(configPath, {
+      guidelines: 'bad',
+    });
+    assert.deepEqual(replaced.settings.guidelines, DEFAULT_SIDEROOM_SETTINGS.guidelines);
+    assert.ok(replaced.warnings.includes('guidelines must be an object'));
+
+    for (const overrides of [undefined, null, {}]) {
+      const loaded = loadSideroomConfig(configPath, overrides);
+      assert.deepEqual(loaded.warnings, []);
+      assert.equal(loaded.settings.guidelines.ttlTurns, 4);
+    }
+    for (const overrides of [[], 42, true, 'bad']) {
+      const loaded = loadSideroomConfig(configPath, overrides);
+      assert.ok(loaded.warnings.includes('Plugin options must be a JSON object'));
+    }
+
+    const rulesFallback = normalizeSideroomSettings({
+      rules: {
+        blocking: ['explicit-any', 'unknown-rule', 'comments'],
+        notes: 'bad',
+        hints: [],
+      },
+    });
+    assert.deepEqual(rulesFallback.settings.rules.blocking, DEFAULT_SIDEROOM_SETTINGS.rules.blocking);
+    assert.deepEqual(rulesFallback.settings.rules.notes, DEFAULT_SIDEROOM_SETTINGS.rules.notes);
+    assert.deepEqual(rulesFallback.settings.rules.hints, []);
+    assert.deepEqual(rulesFallback.warnings, [
+      'rules.blocking contains an unknown rule: unknown-rule',
+      'rules.notes must be a list of rule ids',
+    ]);
+  });
+});

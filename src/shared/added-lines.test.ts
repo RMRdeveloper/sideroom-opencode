@@ -86,3 +86,85 @@ test('treats every non-blank line as missing without previous content', () => {
 test('compares CRLF content by its trimmed lines', () => {
   assert.deepEqual(addedLinesMissingFrom('a\r\n', 'a\r\nb\r\n'), ['b']);
 });
+
+test('handles empty, blank, and indentation-trimmed inputs', () => {
+  assert.deepEqual(addedLinesWithPositions(undefined, ''), []);
+  assert.deepEqual(addedLinesWithPositions(undefined, '\n  \n'), []);
+  assert.deepEqual(addedLinesWithPositions(undefined, ' a \n\t\n b'), [
+    { line: 1, text: ' a ' },
+    { line: 3, text: ' b' },
+  ]);
+  assert.deepEqual(addedLinesWithPositions('', ''), []);
+  assert.deepEqual(addedLinesWithPositions('a', ''), []);
+  assert.deepEqual(addedLinesWithPositions('a', 'a'), []);
+  assert.deepEqual(addedLinesWithPositions('a', 'a\n\n'), []);
+  assert.deepEqual(addedLinesWithPositions('a', 'a\nx'), [
+    { line: 2, text: 'x' },
+  ]);
+  assert.deepEqual(addedLinesMissingFrom('', ''), []);
+  assert.deepEqual(addedLinesMissingFrom(undefined, '\n \n'), []);
+  assert.deepEqual(addedLinesMissingFrom('  a  \n', 'a\n  b  \n'), ['  b  ']);
+  assert.deepEqual(addedLinesMissingFrom('a\nb\n', 'b\na\n'), []);
+});
+
+test('computes LCS differences across middle edits and suffix matches', () => {
+  assert.deepEqual(
+    addedLinesWithPositions(
+      'a\nb\nc\nd\ne',
+      'a\nx\nc\ny\ne',
+    ),
+    [
+      { line: 2, text: 'x' },
+      { line: 4, text: 'y' },
+    ],
+  );
+  assert.deepEqual(
+    addedLinesWithPositions('a\nb\nc', 'a\nx\nb\nc\ny'),
+    [
+      { line: 2, text: 'x' },
+      { line: 5, text: 'y' },
+    ],
+  );
+  assert.deepEqual(
+    addedLinesWithPositions('a\nb\nc', 'c\na\nb'),
+    [],
+  );
+  assert.deepEqual(
+    addedLinesWithPositions('a\nb\nc', 'a\nc\nb\nc'),
+    [{ line: 2, text: 'c' }],
+  );
+  assert.deepEqual(
+    addedLinesWithPositions('x\na\nb\na\ny', 'x\na\na\nb\na\ny'),
+    [{ line: 3, text: 'a' }],
+  );
+});
+
+test('switches between LCS and multiset matching around the table limit', () => {
+  const blockPrevious = (blocks: number): string =>
+    Array.from({ length: blocks }, () => 'a\nb\na').join('\n');
+  const blockNext = (blocks: number): string =>
+    Array.from({ length: blocks }, () => 'a\na\nb\na').join('\n');
+  const exactPrevious = [
+    blockPrevious(125),
+    ...Array.from({ length: 125 }, () => 'z'),
+  ].join('\n');
+  const exactNext = blockNext(125);
+  const exact = addedLinesWithPositions(exactPrevious, exactNext);
+  assert.equal(exact.length, 125);
+  assert.deepEqual(exact[0], { line: 2, text: 'a' });
+  assert.deepEqual(exact[1], { line: 6, text: 'a' });
+
+  const large = addedLinesWithPositions(
+    blockPrevious(150),
+    blockNext(150),
+  );
+  assert.equal(large.length, 150);
+  assert.deepEqual(large[0], { line: 397, text: 'a' });
+  assert.deepEqual(large[1], { line: 398, text: 'a' });
+
+  const reused = addedLinesWithPositions(
+    Array.from({ length: 500 }, () => 'a').join('\n'),
+    Array.from({ length: 500 }, () => 'a').join('\n'),
+  );
+  assert.deepEqual(reused, []);
+});

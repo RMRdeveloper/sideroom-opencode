@@ -56,3 +56,46 @@ test('detects Python, Go, Rust, Composer, Maven, and Gradle test setups', () => 
     assert.equal(hasTestSetup(dir), false);
   });
 });
+
+test('ignores malformed script metadata and accepts string or array composer tests', () => {
+  const invalidPackageFiles = [
+    'null',
+    '[]',
+    '{"scripts":null}',
+    '{"scripts":{"test":1}}',
+    '{"scripts":{"test":["node"]}}',
+    '{"name":"no-scripts"}',
+    '[]',
+  ];
+  for (const content of invalidPackageFiles) {
+    withTempDir((dir) => {
+      writeFileSync(join(dir, 'package.json'), content);
+      assert.equal(hasTestSetup(dir), false, content);
+    });
+  }
+  for (const content of [
+    '{"scripts":{"test":"phpunit"}}',
+    '{"scripts":{"test":["phpunit"]}}',
+  ]) {
+    withTempDir((dir) => {
+      writeFileSync(join(dir, 'composer.json'), content);
+      assert.equal(hasTestSetup(dir), true, content);
+    });
+  }
+  for (const content of [
+    '{"scripts":null}',
+    '{"scripts":{"test":1}}',
+    '{broken',
+    '[]',
+  ]) {
+    withTempDir((dir) => {
+      writeFileSync(join(dir, 'composer.json'), content);
+      assert.equal(hasTestSetup(dir), false, content);
+    });
+  }
+  withTempDir((dir) => {
+    writeFileSync(join(dir, 'package.json'), '{"scripts":{"test":"node --test"}}');
+    writeFileSync(join(dir, 'composer.json'), '[]');
+    assert.equal(hasTestSetup(dir), true);
+  });
+});

@@ -5,6 +5,7 @@ import {
   buildPlanRequestBody,
   filePathsIn,
   formatPlanNotes,
+  JEV_PLAN_GATE_QUESTION,
   JEV_PLAN_RULES,
   latestAssistantReply,
 } from './plan.ts';
@@ -28,6 +29,22 @@ describe('jev plan review helpers', () => {
   });
 
   it('builds plan request bodies and omits evidence-only rules without files', () => {
+    assert.deepEqual(
+      JEV_PLAN_RULES.map((rule) => rule.id),
+      [
+        'plan-duplicates-existing',
+        'plan-abstraction-justified',
+        'plan-bundled-decisions',
+        'plan-verification',
+        'plan-contradicts-evidence',
+      ],
+    );
+    for (const rule of [JEV_PLAN_GATE_QUESTION, ...JEV_PLAN_RULES]) {
+      assert.equal(rule.question.type, 'noul');
+      assert.ok(rule.question.instructions.length > 20, rule.id);
+      assert.ok(rule.question.criteria.true.length > 20, rule.id);
+      assert.ok(rule.question.criteria.false.length > 20, rule.id);
+    }
     const withFiles = buildPlanRequestBody({
       plan: 'Change src/a.ts with tests',
       files: [{ path: 'src/a.ts', body: 'export const a = 1;' }],
@@ -79,6 +96,13 @@ describe('jev plan review helpers', () => {
       noModel,
       /Sideroom Jev plan review \(advisory, never a gate\):/,
     );
+    const laterModel = formatPlanNotes([
+      { ...base, model: undefined, probability: 0.91 },
+      { ...base, model: 'jev-later', ruleId: 'plan-verification', probability: 0.81 },
+    ]);
+    assert.match(laterModel, /model jev-later, advisory, never a gate/);
+    assert.match(laterModel, /p=0\.91/);
+    assert.match(laterModel, /p=0\.81/);
   });
 
   it('finds the latest non-empty assistant text and agent', () => {
@@ -118,6 +142,15 @@ describe('jev plan review helpers', () => {
     assert.equal(
       latestAssistantReply([
         { type: 'assistant', content: [{ type: 'reasoning', text: 'only think' }] },
+      ]),
+      undefined,
+    );
+    assert.equal(
+      latestAssistantReply([
+        null,
+        'text',
+        { type: 'assistant', content: 'not-array' },
+        { type: 'assistant', content: [null, { type: 'text', text: 3 }] },
       ]),
       undefined,
     );

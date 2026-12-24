@@ -463,3 +463,211 @@ test('direct mode excludes symlinks, gitignored files and skipped directories', 
     }
   });
 });
+
+test('scans consumers with ignore-file variants, negation, nested ignores, skipped dirs and sensitive paths', () => {
+  withProject((root) => {
+    const body = 'export const main = true;';
+    add(root, 'src/main.ts', body);
+    add(root, 'src/consumer-ok.ts', "import './main';");
+    add(root, 'src/consumer-bad.ts', "import './main';");
+    add(root, 'src/#hash.ts', "import './main';");
+    add(root, 'src/rooted-ignored.ts', "import './main';");
+    add(root, 'src/dot-ignored.ts', "import './main';");
+    add(root, 'src/fd-ignored.ts', "import './main';");
+    add(root, 'src/secret-token.ts', "import './main';");
+    add(root, 'src/nested/consumer.ts', "import '../main';");
+    add(root, 'src/nested/kept.ts', "import '../main';");
+    add(root, '.hidden/consumer.ts', "import '../src/main';");
+    for (const skipped of ['node_modules', 'dist', 'build', 'coverage']) {
+      add(root, `${skipped}/consumer.ts`, "import '../src/main';");
+    }
+    add(
+      root,
+      '.gitignore',
+      [
+        '# comment line',
+        '',
+        'src/consumer-*.ts',
+        '!src/consumer-ok.ts',
+        '\\#hash.ts',
+        '/rooted-ignored.ts',
+      ].join('\n'),
+    );
+    add(root, '.ignore', '# ignore comment\ndot-ignored.ts\n');
+    add(root, '.fdignore', '  # fd ignore comment\nfd-ignored.ts\n');
+    add(root, 'src/nested/.gitignore', '# nested\nconsumer.ts\n');
+
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 1, text: body }],
+      { maxRelatedFiles: 8 },
+    );
+
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [
+        ['src/consumer-ok.ts', 'consumer'],
+        ['src/nested/kept.ts', 'consumer'],
+      ],
+    );
+    assert.equal(state?.context.partial, false);
+  });
+});
+
+test('direct mode honors ignore variants, negation, nested ignores, sizes, and nearby test naming', () => {
+  withProject((root) => {
+    const body = [
+      "import './imported';",
+      "import './ignored';",
+      "import './huge';",
+      "import './dot-ignore';",
+      "import './fd-ignore';",
+      "import './keep.skip.ts';",
+      "import './missing';",
+      "import '../shared';",
+      'export const main = true;',
+    ].join('\n');
+    add(root, 'src/nested/main.ts', body);
+    add(root, 'src/nested/imported.ts', 'export const imported = 1;');
+    add(root, 'src/nested/ignored.ts', 'export const ignored = 1;');
+    add(root, 'src/nested/huge.ts', `export const huge = '${'x'.repeat(33_000)}';`);
+    add(root, 'src/nested/dot-ignore.ts', 'export const dot = 1;');
+    add(root, 'src/nested/fd-ignore.ts', 'export const fd = 1;');
+    add(root, 'src/nested/keep.skip.ts', 'export const keep = 1;');
+    add(root, 'src/shared.ts', 'export const shared = 1;');
+    add(root, '.gitignore', '*.skip.ts\n!keep.skip.ts\nsrc/nested/ignored.ts\n');
+    add(root, '.ignore', 'dot-ignore.ts\n');
+    add(root, '.fdignore', 'fd-ignore.ts\n');
+    add(root, 'src/nested/.gitignore', 'ignored.ts\n');
+    for (const testName of [
+      'main.test.ts',
+      'main.spec.ts',
+      'main_test.ts',
+      'test_main.ts',
+      'mainTest.java',
+    ]) {
+      add(root, `src/nested/${testName}`, "import '../main';");
+    }
+    add(root, 'src/nested/tests/main.test.ts', "import '../../main';");
+    add(root, 'src/nested/other.test.ts', "import './main';");
+    add(root, 'src/__tests__/main.test.ts', "import '../main';");
+
+    const state = buildContextualState(
+      root,
+      'src/nested/main.ts',
+      body,
+      'edit',
+      [{ line: 9, text: 'export const main = true;' }],
+      { scanForConsumers: false, maxRelatedFiles: 10 },
+    );
+
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [
+        ['src/nested/main.spec.ts', 'test'],
+        ['src/nested/main.test.ts', 'test'],
+        ['src/nested/mainTest.java', 'test'],
+        ['src/nested/main_test.ts', 'test'],
+        ['src/nested/test_main.ts', 'test'],
+        ['src/nested/tests/main.test.ts', 'test'],
+        ['src/nested/imported.ts', 'imported'],
+        ['src/nested/keep.skip.ts', 'imported'],
+        ['src/shared.ts', 'imported'],
+      ],
+    );
+    assert.equal(state?.context.partial, true);
+
+    add(root, 'src/main2.ts', 'export const main2 = true;');
+    add(root, 'src/__tests__/main2.test.ts', "import '../main2';");
+    const parentNearby = buildContextualState(
+      root,
+      'src/main2.ts',
+      'export const main2 = true;',
+      'edit',
+      [{ line: 1, text: 'export const main2 = true;' }],
+      { scanForConsumers: false },
+    );
+    assert.deepEqual(
+      parentNearby?.context.files.map((file) => [file.path, file.relation]),
+      [['src/__tests__/main2.test.ts', 'test']],
+    );
+  });
+});
+
+test('marks scanning partial on deep trees and oversized consumers', () => {
+  withProject((root) => {
+    const deep = ['src', 'deep', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
+    mkdirSync(join(root, ...deep), { recursive: true });
+    add(root, 'src/main.ts', 'export const main = true;');
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = true;',
+      'write',
+      [{ line: 1, text: 'export const main = true;' }],
+      { scanForConsumers: true },
+    );
+    assert.deepEqual(state?.context.files, []);
+    assert.equal(state?.context.partial, true);
+  });
+
+  withProject((root) => {
+    add(root, 'src/main.ts', 'export const main = true;');
+    add(
+      root,
+      'src/large.ts',
+      `import './main';\nexport const value = '${'x'.repeat(33_000)}';`,
+    );
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = true;',
+      'write',
+      [{ line: 1, text: 'export const main = true;' }],
+      { scanForConsumers: true },
+    );
+    assert.deepEqual(state?.context.files, []);
+    assert.equal(state?.context.partial, true);
+  });
+});
+
+test('skips non-file or oversized tsconfig.json without warnings and keeps relative imports', () => {
+  withProject((root) => {
+    mkdirSync(join(root, 'tsconfig.json'));
+    add(root, 'src/dep.ts', 'export const dep = 1;');
+    const body = "import { dep } from './dep';\nexport const main = dep;";
+    add(root, 'src/main.ts', body);
+    const warnings: string[] = [];
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = dep;' }],
+      { onWarning: (message) => warnings.push(message) },
+    );
+    assert.deepEqual(state?.context.files.map((file) => file.path), ['src/dep.ts']);
+    assert.deepEqual(warnings, []);
+  });
+
+  withProject((root) => {
+    add(root, 'tsconfig.json', ' '.repeat(33_000));
+    add(root, 'src/dep.ts', 'export const dep = 1;');
+    const body = "import { dep } from './dep';\nexport const main = dep;";
+    add(root, 'src/main.ts', body);
+    const warnings: string[] = [];
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = dep;' }],
+      { onWarning: (message) => warnings.push(message) },
+    );
+    assert.deepEqual(state?.context.files.map((file) => file.path), ['src/dep.ts']);
+    assert.deepEqual(warnings, []);
+  });
+});

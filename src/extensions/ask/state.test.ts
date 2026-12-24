@@ -8,8 +8,10 @@ import {
   askAllAnswered,
   askEditorText,
   askOptionsAt,
+  askQuestionAt,
   askSelectedIndices,
   initialAskState,
+  isReservedOption,
   reduceAsk,
   SUBMIT_ROW,
 } from './state.ts';
@@ -228,4 +230,85 @@ test('reducing never mutates the state it receives', () => {
 
   assert.equal(state.answers.size, 0);
   assert.equal(state.tab, 0);
+});
+
+test('handles empty batches, missing questions, and out-of-range state safely', () => {
+  const empty = initialAskState([]);
+  assert.equal(empty.optionIndex, 0);
+  assert.equal(askQuestionAt(empty, []), undefined);
+  assert.deepEqual(askOptionsAt(empty, []), []);
+  assert.deepEqual(askSelectedIndices(empty, []), []);
+  assert.equal(askAllAnswered(empty, []), true);
+  assert.equal(askAllAnswered(initialAskState(BATCH), BATCH), false);
+  assert.equal(askEditorText(empty, []), '');
+
+  const outside = { ...initialAskState(BATCH), tab: 99 };
+  assert.equal(askQuestionAt(outside, BATCH), undefined);
+  assert.deepEqual(askOptionsAt(outside, BATCH), []);
+  assert.deepEqual(askSelectedIndices(outside, BATCH), []);
+  assert.equal(reduceAsk({ state: outside, intent: { kind: 'confirm' }, questions: BATCH }).effect.kind, 'none');
+  assert.equal(reduceAsk({ state: outside, intent: { kind: 'choose', index: 0 }, questions: BATCH }).effect.kind, 'none');
+  assert.equal(reduceAsk({ state: outside, intent: { kind: 'toggle', index: 0 }, questions: BATCH }).effect.kind, 'none');
+  assert.equal(reduceAsk({ state: outside, intent: { kind: 'move', delta: 1 }, questions: BATCH }).state.optionIndex, 0);
+  assert.equal(reduceAsk({ state: outside, intent: { kind: 'cycleTab', delta: 1 }, questions: BATCH }).state.tab, 1);
+});
+
+test('handles editor clearing, reserved toggles, custom answers, and submit rows', () => {
+  const initial = initialAskState(BATCH);
+  assert.equal(
+    reduceAsk({ state: initial, intent: { kind: 'closeEditor' }, questions: BATCH }).state.editor,
+    null,
+  );
+  assert.equal(
+    reduceAsk({ state: initial, intent: { kind: 'saveEditor', text: 'x' }, questions: BATCH }).state,
+    initial,
+  );
+
+  const customEditor = apply(initial, { kind: 'choose', index: 3 });
+  const cancelledEditor = apply(customEditor, { kind: 'closeEditor' });
+  assert.equal(cancelledEditor.editor, null);
+  assert.equal(cancelledEditor.answers.size, 0);
+  const customSaved = apply(customEditor, { kind: 'saveEditor', text: 'Both' });
+  assert.equal(askEditorText({ ...customSaved, editor: { kind: 'answer', questionId: 'scope' } }, BATCH), 'Both');
+  assert.equal(askEditorText({ ...customSaved, editor: { kind: 'answer', questionId: 'missing' } }, BATCH), '');
+  const withNormal = apply(initial, { kind: 'choose', index: 0 });
+  assert.equal(askEditorText({ ...withNormal, editor: { kind: 'answer', questionId: 'scope' } }, BATCH), '');
+  assert.equal(askEditorText({ ...initial, editor: { kind: 'note' }, note: 'keep note' }, BATCH), 'keep note');
+  assert.equal(
+    apply(apply(initial, { kind: 'choose', index: 3 }), { kind: 'saveEditor', text: '   ' }).editor,
+    null,
+  );
+  assert.equal(
+    reduceAsk({
+      state: { ...initial, editor: { kind: 'answer', questionId: 'missing' } },
+      intent: { kind: 'saveEditor', text: 'value' },
+      questions: BATCH,
+    }).state.editor,
+    null,
+  );
+
+  const toggledOther = apply(initial, { kind: 'toggle', index: 3 });
+  assert.deepEqual(toggledOther.editor, { kind: 'answer', questionId: 'scope' });
+  const toggledOut = apply(initial, { kind: 'toggle', index: 2 });
+  assert.equal(toggledOut.answers.get('scope')?.outOfScope, true);
+  assert.equal(apply(initial, { kind: 'toggle', index: 99 }).answers.size, 0);
+  assert.deepEqual(apply(initial, { kind: 'choose', index: 99 }), initial);
+
+  assert.equal(isReservedOption({ value: 'a', label: 'a' }), false);
+  assert.equal(isReservedOption({ value: 'a', label: 'a', isOther: true }), true);
+  assert.equal(isReservedOption({ value: 'a', label: 'a', isOutOfScope: true }), true);
+
+  const submit = onSubmit();
+  const noteEditor = apply(submit, { kind: 'choose', index: SUBMIT_ROW.note });
+  assert.deepEqual(noteEditor.editor, { kind: 'note' });
+  assert.equal(noteEditor.submitRow, SUBMIT_ROW.note);
+  assert.deepEqual(apply(submit, { kind: 'choose', index: SUBMIT_ROW.send }), submit);
+  const fromCustom = apply(
+    apply(
+      apply(initial, { kind: 'cycleTab', delta: -1 }),
+      { kind: 'cycleTab', delta: -1 },
+    ),
+    { kind: 'cycleTab', delta: -1 },
+  );
+  assert.equal(fromCustom.tab, 0);
 });
