@@ -63,7 +63,7 @@ export function SidebarBoard(props: SidebarBoardProps) {
         <box
           flexDirection="row"
           gap={1}
-          onMouseDown={() => {
+          onMouseUp={() => {
             if (canCollapse()) {
               setOpen(!open());
             }
