@@ -16,14 +16,14 @@ package.
 
 ## Installation
 
-Add `@rmrdeveloper/sideroom-opencode` (or the local path) to your OpenCode v2
-configuration (`~/.config/opencode/opencode.jsonc` or project `opencode.jsonc`):
+Add `@rmrdeveloper/sideroom-opencode` to your OpenCode v2 configuration
+(`~/.config/opencode/opencode.jsonc` or project `opencode.jsonc`):
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    "/home/ronaldm/projects/sideroom-opencode"
+    "@rmrdeveloper/sideroom-opencode"
   ]
 }
 ```
