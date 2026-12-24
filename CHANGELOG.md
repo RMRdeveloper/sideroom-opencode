@@ -1,5 +1,11 @@
 # @rmrdeveloper/sideroom-opencode
 
+## 2.0.1
+
+### Patch Changes
+
+- b757f52: Harden edge-case coverage across rule guards, Jev review context and imports, review state, and RPC handling.
+
 ## 2.0.0
 
 ### Major Changes
