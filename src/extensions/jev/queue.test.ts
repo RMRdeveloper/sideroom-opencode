@@ -248,6 +248,97 @@ test('clamps concurrency limits, returns from pre-aborted drains, and releases w
   await assert.rejects(failing.drain(), /Jev background review failed/);
 });
 
+test('invalidates waiting producers before they acquire capacity', async () => {
+  const queue = new JevReviewQueue();
+  const gate = deferred();
+  const started = deferred();
+  const seen: number[] = [];
+  queue.enqueue({
+    key: 'active',
+    run: async () => {
+      started.release();
+      await gate.promise;
+    },
+  });
+  await started.promise;
+  for (let index = 0; index < 16; index += 1) {
+    queue.enqueue({
+      key: `queued-${String(index)}`,
+      run: async () => {
+        seen.push(index);
+      },
+    });
+  }
+  let blockedRan = false;
+  const blocked = queue.enqueue({
+    key: 'blocked',
+    dependencies: ['src/dependency.ts'],
+    run: async () => {
+      blockedRan = true;
+    },
+  });
+  assert.ok(blocked instanceof Promise);
+  queue.invalidate('src/dependency.ts');
+  gate.release();
+  await blocked;
+  await queue.drain();
+  assert.equal(blockedRan, false);
+  assert.equal(seen.length, 16);
+});
+
+test('returns immediately for a pre-aborted drain while work is running', async () => {
+  const queue = new JevReviewQueue();
+  const gate = deferred();
+  const started = deferred();
+  queue.enqueue({
+    key: 'slow',
+    run: async () => {
+      started.release();
+      await gate.promise;
+    },
+  });
+  await started.promise;
+  const controller = new AbortController();
+  controller.abort();
+  let finished = false;
+  void queue.drain(undefined, controller.signal).then(() => {
+    finished = true;
+  });
+  await tick();
+  queue.cancel();
+  gate.release();
+  await queue.drain();
+  assert.equal(finished, true);
+});
+
+test('drain with only a signal stops waiting when aborted', async () => {
+  const queue = new JevReviewQueue();
+  const gate = deferred();
+  const started = deferred();
+  queue.enqueue({
+    key: 'slow',
+    run: async () => {
+      started.release();
+      await gate.promise;
+    },
+  });
+  await started.promise;
+  const controller = new AbortController();
+  let finished = false;
+  const waiting = queue.drain(undefined, controller.signal).then(() => {
+    finished = true;
+  });
+  controller.abort();
+  await Promise.race([
+    waiting,
+    new Promise<void>((resolve) => setTimeout(resolve, 100)),
+  ]);
+  assert.equal(finished, true);
+  queue.cancel();
+  gate.release();
+  await queue.drain();
+});
+
 function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }

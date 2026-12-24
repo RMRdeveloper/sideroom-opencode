@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -669,5 +670,492 @@ test('skips non-file or oversized tsconfig.json without warnings and keeps relat
     );
     assert.deepEqual(state?.context.files.map((file) => file.path), ['src/dep.ts']);
     assert.deepEqual(warnings, []);
+  });
+});
+
+test('sorts direct imports, skips self imports, and tracks clean vs partial state', () => {
+  withProject((root) => {
+    const body = [
+      "import './z';",
+      "import './a';",
+      "import './a';",
+      "import './main';",
+      'export const main = true;',
+    ].join('\n');
+    add(root, 'src/main.ts', body);
+    add(root, 'src/a.ts', 'export const a = 1;');
+    add(root, 'src/z.ts', 'export const z = 1;');
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 5, text: 'export const main = true;' }],
+      { scanForConsumers: false },
+    );
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [
+        ['src/a.ts', 'imported'],
+        ['src/z.ts', 'imported'],
+      ],
+    );
+    assert.equal(state?.context.partial, true);
+  });
+
+  withProject((root) => {
+    const body = "import './z';\nimport './a';\nexport const main = true;";
+    add(root, 'src/main.ts', body);
+    add(root, 'src/a.ts', 'export const a = 1;');
+    add(root, 'src/z.ts', 'export const z = 1;');
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 3, text: 'export const main = true;' }],
+      { scanForConsumers: false },
+    );
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [
+        ['src/a.ts', 'imported'],
+        ['src/z.ts', 'imported'],
+      ],
+    );
+    assert.equal(state?.context.partial, false);
+  });
+});
+
+test('limits nearby tests with partial flags and supports root-level sources', () => {
+  withProject((root) => {
+    add(root, 'src/main.ts', 'export const main = true;');
+    add(root, 'src/main.spec.ts', "import './main';");
+    add(root, 'src/main.test.ts', "import './main';");
+    const limited = buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = true;',
+      'edit',
+      [{ line: 1, text: 'export const main = true;' }],
+      { scanForConsumers: false, maxRelatedFiles: 1 },
+    );
+    assert.deepEqual(
+      limited?.context.files.map((file) => [file.path, file.relation]),
+      [['src/main.spec.ts', 'test']],
+    );
+    assert.equal(limited?.context.partial, true);
+  });
+
+  withProject((root) => {
+    add(root, 'main.ts', 'export const root = true;');
+    add(root, 'main.test.ts', "import './main';");
+    const rootState = buildContextualState(
+      root,
+      'main.ts',
+      'export const root = true;',
+      'edit',
+      [{ line: 1, text: 'export const root = true;' }],
+      { scanForConsumers: false },
+    );
+    assert.deepEqual(
+      rootState?.context.files.map((file) => [file.path, file.relation]),
+      [['main.test.ts', 'test']],
+    );
+    assert.equal(rootState?.context.partial, false);
+  });
+});
+
+test('rejects directory candidates and honors nested ignore files and directories', () => {
+  withProject((root) => {
+    const body = [
+      "import './folder';",
+      "import './nested-dot';",
+      "import './nested-fd';",
+      "import './blocked/dep';",
+      "import './ok';",
+      'export const main = true;',
+    ].join('\n');
+    add(root, 'src/main.ts', body);
+    mkdirSync(join(root, 'src', 'folder.ts'), { recursive: true });
+    add(root, 'src/nested-dot.ts', 'export const dot = 1;');
+    add(root, 'src/nested-fd.ts', 'export const fd = 1;');
+    add(root, 'src/blocked/dep.ts', 'export const dep = 1;');
+    add(root, 'src/ok.ts', 'export const ok = 1;');
+    add(root, 'src/.ignore', '# comment\r\n\r\nnested-dot.ts\r\n');
+    add(root, 'src/.fdignore', '# fd comment\nnested-fd.ts\n');
+    add(root, 'src/.gitignore', 'blocked/\n');
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'edit',
+      [{ line: 6, text: 'export const main = true;' }],
+      { scanForConsumers: false },
+    );
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [['src/ok.ts', 'imported']],
+    );
+    assert.equal(state?.context.partial, true);
+  });
+});
+
+test('scans depth ten, stops at the visited file limit, and scans consumers with exact limits', () => {
+  withProject((root) => {
+    add(root, 'src/main.ts', 'export const main = true;');
+    const relative = 'src/a/b/c/d/e/f/g/h/i/consumer.ts';
+    add(
+      root,
+      relative,
+      "import '../../../../../../../../../../src/main';\nexport const consumer = 1;",
+    );
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = true;',
+      'write',
+      [{ line: 1, text: 'export const main = true;' }],
+      { scanForConsumers: true },
+    );
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [[relative, 'consumer']],
+    );
+    assert.equal(state?.context.partial, false);
+  });
+
+  withProject((root) => {
+    add(root, 'src/main.ts', 'export const main = true;');
+    for (let index = 0; index < 1_024; index += 1) {
+      add(
+        root,
+        `src/a${String(index).padStart(4, '0')}.ts`,
+        `export const value${String(index)} = 1;`,
+      );
+    }
+    add(root, 'src/zzz.ts', "import './main';");
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = true;',
+      'write',
+      [{ line: 1, text: 'export const main = true;' }],
+      { scanForConsumers: true },
+    );
+    assert.deepEqual(state?.context.files, []);
+    assert.equal(state?.context.partial, true);
+  });
+});
+
+test('uses tsconfig aliases for JavaScript, skips aliases for other languages, and handles cache and errors', () => {
+  withProject((root) => {
+    add(
+      root,
+      'tsconfig.json',
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/lib/*'] } } }),
+    );
+    add(root, 'src/lib/helper.ts', 'export const helper = 1;');
+    const body = "import { helper } from '@/helper';\nexport const main = helper;";
+    add(root, 'src/main.js', body);
+    const state = buildContextualState(
+      root,
+      'src/main.js',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = helper;' }],
+      { scanForConsumers: false },
+    );
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [['src/lib/helper.ts', 'imported']],
+    );
+    assert.equal(state?.context.partial, false);
+  });
+
+  withProject((root) => {
+    add(root, 'tsconfig.json', '{broken');
+    add(root, 'src/main.go', 'package main\nexport const main = true;');
+    const warnings: string[] = [];
+    const state = buildContextualState(
+      root,
+      'src/main.go',
+      'package main\nexport const main = true;',
+      'write',
+      [{ line: 2, text: 'export const main = true;' }],
+      { onWarning: (message) => warnings.push(message) },
+    );
+    assert.deepEqual(state?.context.files, []);
+    assert.deepEqual(warnings, []);
+  });
+
+  withProject((root) => {
+    const tsconfig = join(root, 'tsconfig.json');
+    const body = "import { dep } from '@/dep';\nexport const main = dep;";
+    add(root, 'src/main.ts', body);
+    add(root, 'src/old/dep.ts', 'export const dep = 1;');
+    writeFileSync(
+      tsconfig,
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/old/*'] } } }),
+    );
+    const first = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = dep;' }],
+      { scanForConsumers: false },
+    );
+    assert.equal(first?.context.files[0]?.path, 'src/old/dep.ts');
+
+    add(root, 'src/new/dep.ts', 'export const dep = 2;');
+    writeFileSync(
+      tsconfig,
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/new/*'] } } }),
+    );
+    const future = new Date(Date.now() + 5_000);
+    utimesSync(tsconfig, future, future);
+    const second = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = dep;' }],
+      { scanForConsumers: false },
+    );
+    assert.equal(second?.context.files[0]?.path, 'src/new/dep.ts');
+
+    add(root, 'src/longer-directory/dep.ts', 'export const dep = 3;');
+    writeFileSync(
+      tsconfig,
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: '.',
+          paths: { '@/*': ['src/longer-directory/*'] },
+        },
+      }),
+    );
+    utimesSync(tsconfig, future, future);
+    const third = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = dep;' }],
+      { scanForConsumers: false },
+    );
+    assert.equal(third?.context.files[0]?.path, 'src/longer-directory/dep.ts');
+  });
+
+  withProject((root) => {
+    const body = "import { dep } from '@/dep';\nexport const main = dep;";
+    add(root, 'src/main.ts', body);
+    add(root, 'src/dep.ts', 'export const dep = 1;');
+    const raw = JSON.stringify({
+      compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } },
+    });
+    add(root, 'tsconfig.json', raw.padEnd(32_000, ' '));
+    const exact = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = dep;' }],
+      { scanForConsumers: false },
+    );
+    assert.equal(exact?.context.files[0]?.path, 'src/dep.ts');
+  });
+
+  withProject((root) => {
+    add(root, 'tsconfig.json', '{broken');
+    add(root, 'src/main.ts', 'export const main = 1;');
+    const firstWarnings: string[] = [];
+    const secondWarnings: string[] = [];
+    buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = 1;',
+      'write',
+      [{ line: 1, text: 'export const main = 1;' }],
+      { onWarning: (message) => firstWarnings.push(message) },
+    );
+    buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = 1;',
+      'write',
+      [{ line: 1, text: 'export const main = 1;' }],
+      { onWarning: (message) => secondWarnings.push(message) },
+    );
+    assert.deepEqual(firstWarnings, [
+      'Invalid tsconfig.json; skipping TypeScript path aliases.',
+    ]);
+    assert.deepEqual(secondWarnings, []);
+  });
+
+  withProject((root) => {
+    const otherRoot = mkdtempSync(join(tmpdir(), 'sideroom-jev-context-other-'));
+    try {
+      add(root, 'tsconfig.json', '{broken');
+      add(root, 'src/main.ts', 'export const main = 1;');
+      add(otherRoot, 'tsconfig.json', '{broken');
+      add(otherRoot, 'src/main.ts', 'export const main = 1;');
+      const first: string[] = [];
+      const second: string[] = [];
+      buildContextualState(
+        root,
+        'src/main.ts',
+        'export const main = 1;',
+        'write',
+        [{ line: 1, text: 'export const main = 1;' }],
+        { onWarning: (message) => first.push(message) },
+      );
+      buildContextualState(
+        otherRoot,
+        'src/main.ts',
+        'export const main = 1;',
+        'write',
+        [{ line: 1, text: 'export const main = 1;' }],
+        { onWarning: (message) => second.push(message) },
+      );
+      assert.equal(first.length, 1);
+      assert.equal(second.length, 1);
+    } finally {
+      rmSync(otherRoot, { recursive: true, force: true });
+    }
+  });
+
+  withProject((root) => {
+    add(root, 'src/main.ts', 'export const main = 1;');
+    buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = 1;',
+      'write',
+      [{ line: 1, text: 'export const main = 1;' }],
+    );
+    symlinkSync('tsconfig.json', join(root, 'tsconfig.json'));
+    assert.throws(
+      () =>
+        buildContextualState(
+          root,
+          'src/main.ts',
+          'export const main = 1;',
+          'write',
+          [{ line: 1, text: 'export const main = 1;' }],
+        ),
+      /ELOOP|too many/i,
+    );
+  });
+
+  withProject((root) => {
+    add(root, 'src/main.ts', 'export const main = 1;');
+    symlinkSync('.gitignore', join(root, '.gitignore'));
+    assert.throws(
+      () =>
+        buildContextualState(
+          root,
+          'src/main.ts',
+          'export const main = 1;',
+          'write',
+          [{ line: 1, text: 'export const main = 1;' }],
+          { scanForConsumers: true },
+        ),
+      /ELOOP|too many/i,
+    );
+  });
+
+  withProject((root) => {
+    add(root, 'tsconfig.json', '{broken');
+    add(root, 'src/main.ts', 'export const main = 1;');
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      'export const main = 1;',
+      'write',
+      [{ line: 1, text: 'export const main = 1;' }],
+    );
+    assert.ok(state !== undefined);
+  });
+});
+
+test('marks zero related files clean when nothing is imported', () => {
+  withProject((root) => {
+    const body = 'export const main = true;';
+    add(root, 'src/main.ts', body);
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 1, text: body }],
+      { maxRelatedFiles: 0 },
+    );
+    assert.deepEqual(state?.context.files, []);
+    assert.equal(state?.context.partial, false);
+  });
+});
+
+test('scans every companion test naming convention and skips the edited file', () => {
+  withProject((root) => {
+    const body = "import './main';\nexport const main = true;";
+    add(root, 'src/main.ts', body);
+    for (const file of [
+      'src/main.spec.ts',
+      'src/main.test.ts',
+      'src/mainTest.java',
+      'src/main_test.ts',
+      'src/test_main.ts',
+    ]) {
+      add(root, file, 'export const testValue = true;');
+    }
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'edit',
+      [{ line: 2, text: 'export const main = true;' }],
+      { maxRelatedFiles: 6 },
+    );
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [
+        ['src/main.spec.ts', 'test'],
+        ['src/main.test.ts', 'test'],
+        ['src/mainTest.java', 'test'],
+        ['src/main_test.ts', 'test'],
+        ['src/test_main.ts', 'test'],
+      ],
+    );
+  });
+});
+
+test('warns once for the same invalid tsconfig after cache invalidation', () => {
+  withProject((root) => {
+    const tsconfig = join(root, 'tsconfig.json');
+    const fixed = new Date(Date.UTC(2020, 0, 1));
+    writeFileSync(tsconfig, '{broken');
+    utimesSync(tsconfig, fixed, fixed);
+    add(root, 'src/main.ts', 'export const main = 1;');
+    const warnings: string[] = [];
+    const build = (): void => {
+      buildContextualState(
+        root,
+        'src/main.ts',
+        'export const main = 1;',
+        'write',
+        [{ line: 1, text: 'export const main = 1;' }],
+        { onWarning: (message) => warnings.push(message) },
+      );
+    };
+    build();
+    rmSync(tsconfig);
+    build();
+    writeFileSync(tsconfig, '{broken');
+    utimesSync(tsconfig, fixed, fixed);
+    build();
+    assert.deepEqual(warnings, [
+      'Invalid tsconfig.json; skipping TypeScript path aliases.',
+    ]);
   });
 });

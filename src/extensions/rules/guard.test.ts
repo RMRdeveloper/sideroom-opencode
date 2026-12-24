@@ -702,6 +702,81 @@ describe('rules guard hooks', () => {
     });
   });
 
+  it('resets state on prompt when no running-session check is configured', async () => {
+    await withTempDir(async (root) => {
+      const host = createFakeOpenCodeHost(root);
+      const bus = createSideroomBus();
+      await registerRulesGuard(host.ctx, bus, {
+        loadSettings: () => settingsWith(),
+      });
+      const warningInput = {
+        path: 'src/warn.ts',
+        content: 'console.log("debug");\n',
+      };
+      await beforeTool(host, { id: 'warn_default', input: warningInput });
+      await afterTool(host, { id: 'warn_default', input: warningInput });
+      assert.equal(bus.readRulesStatus('ses_1')?.openNotes.length, 1);
+      await prompt(host);
+      assert.equal(bus.readRulesStatus('ses_1')?.openNotes.length, 0);
+    });
+  });
+
+  it('handles fuzzy edits at file boundaries, CRLF, and unicode punctuation', async () => {
+    await withTempDir(async (root) => {
+      const target = join(root, 'src', 'fuzzy.ts');
+      writeFileSync(target, 'const a = 1;   \nconst b = 2;   ');
+      const host = createFakeOpenCodeHost(root);
+      const bus = createSideroomBus();
+      await registerRulesGuard(host.ctx, bus, {
+        loadSettings: () => settingsWith(),
+      });
+
+      await assert.rejects(
+        () =>
+          beforeTool(host, {
+            tool: 'edit',
+            id: 'whole_fuzzy',
+            input: {
+              path: 'src/fuzzy.ts',
+              oldString: 'const a = 1;\nconst b = 2;',
+              newString: 'if (ok) return 1;\nconst b = 2;',
+            },
+          }),
+        /braced-conditionals/i,
+      );
+
+      writeFileSync(target, 'const msg = “hi”;\r\nconst value = 1;\r\n');
+      await assert.rejects(
+        () =>
+          beforeTool(host, {
+            tool: 'edit',
+            id: 'crlf_fuzzy',
+            input: {
+              path: 'src/fuzzy.ts',
+              oldString: 'const msg = "hi";\r\nconst value = 1;\r\n',
+              newString: 'if (ok) return 1;\r\nconst value = 1;\r\n',
+            },
+          }),
+        /braced-conditionals/i,
+      );
+
+      writeFileSync(target, 'const msg = ‘a–b’;\u00A0\nconst value = 1;\n');
+      await assert.rejects(
+        () =>
+          beforeTool(host, {
+            tool: 'edit',
+            id: 'unicode_fuzzy',
+            input: {
+              path: 'src/fuzzy.ts',
+              oldString: "const msg = 'a-b';\n",
+              newString: "const msg = 'a-b';\nif (ok) return 1;\n",
+            },
+          }),
+        /braced-conditionals/i,
+      );
+    });
+  });
+
   it('handles delete operations and unknown after events without changing state', async () => {
     await withTempDir(async (root) => {
       const host = createFakeOpenCodeHost(root);

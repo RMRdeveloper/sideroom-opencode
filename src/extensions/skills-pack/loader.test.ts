@@ -303,4 +303,81 @@ describe('skills-pack loader', () => {
       assert.deepEqual(loadSkillsFromDirectory(join(root, 'missing')), []);
     });
   });
+
+  it('rejects leading content, whitespace descriptions, and fixed markdown names', () => {
+    withTempDir((root) => {
+      assert.equal(
+        parseSkillFile(writeSkill(root, 'leading', 'intro\n---\nname: Wrong\n---\nBody')),
+        undefined,
+      );
+      const blankDescription = parseSkillFile(
+        writeSkill(
+          root,
+          'blank-description',
+          ['---', 'name: Blank Description', 'description: "   "', '---', 'Body'].join('\n'),
+        ),
+      );
+      assert.equal(blankDescription?.description, undefined);
+      const namedFile = writeSkill(
+        root,
+        'named-folder',
+        ['---', 'name: Named File', '---', 'Body'].join('\n'),
+        'named.md.bak',
+      );
+      assert.equal(parseSkillFile(namedFile)?.id, 'named.md.bak');
+    });
+  });
+
+  it('treats block markers with extra text as scalars and resumes after blocks', () => {
+    withTempDir((root) => {
+      const prefixJunk = parseSkillFile(
+        writeSkill(
+          root,
+          'prefix-junk',
+          [
+            '---',
+            'name: Prefix Junk',
+            'description: >junk',
+            '  ignored child',
+            '---',
+            'Body',
+          ].join('\n'),
+        ),
+      );
+      assert.equal(prefixJunk?.description, '>junk');
+      const suffixJunk = parseSkillFile(
+        writeSkill(
+          root,
+          'suffix-junk',
+          [
+            '---',
+            'name: Suffix Junk',
+            'description: abc>',
+            '  ignored child',
+            '---',
+            'Body',
+          ].join('\n'),
+        ),
+      );
+      assert.equal(suffixJunk?.description, 'abc>');
+      const followed = parseSkillFile(
+        writeSkill(
+          root,
+          'block-followed',
+          [
+            '---',
+            'description: |-',
+            '  line one',
+            '  line two',
+            '',
+            'name: After Block',
+            '---',
+            'Body',
+          ].join('\n'),
+        ),
+      );
+      assert.equal(followed?.name, 'After Block');
+      assert.equal(followed?.description, 'line one\nline two');
+    });
+  });
 });

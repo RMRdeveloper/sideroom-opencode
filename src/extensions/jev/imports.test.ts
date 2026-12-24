@@ -271,4 +271,266 @@ describe('jev module imports', () => {
       1,
     );
   });
+
+  it('collects JavaScript imports and keeps language-specific patterns isolated', () => {
+    const js = collectModuleImports({
+      path: 'src/main.js',
+      body: [
+        "import { a } from './lib/a.ts';",
+        "const c = require('./c');",
+      ].join('\n'),
+    });
+    assert.deepEqual([...js].sort(), ['src/c', 'src/lib/a']);
+
+    const crossLanguage = collectModuleImports({
+      path: 'src/main.ts',
+      body: [
+        'from .helper import value',
+        'use crate::thing;',
+        "require 'partial.php';",
+        'import java.util.List;',
+        'import "fmt"',
+      ].join('\n'),
+    });
+    assert.deepEqual([...crossLanguage], []);
+
+    const pythonWithJs = collectModuleImports({
+      path: 'src/main.py',
+      body: [
+        "import './js';",
+        "const x = require('./req');",
+        "import { a } from './esm';",
+      ].join('\n'),
+    });
+    assert.deepEqual([...pythonWithJs], []);
+  });
+
+  it('handles whitespace and declaration variants for relative imports', () => {
+    const names = collectModuleImports({
+      path: 'src/main.ts',
+      body: [
+        "  import   { a, b }   from   './multi';",
+        "export   *   from\t'./star';",
+        "import  type   { B } from './typed';",
+        '   import { C } from "./indented";',
+        "import   './side';",
+        "  import\t'./tab-side';",
+        '   import "./indent-side";',
+        "import'./nospace';",
+        "import   './spaced';",
+        "const   longName   =   require (   './req1'   );",
+        "let value=require('./req2');",
+        "var  item  =  require(  './req3'  );",
+        "import defaultName from './default';",
+        "import {\n  first,\n  second\n} from './multiline';",
+        "const text = \"import x from './inside';\";",
+        "const text2 = \"require('./inside2')\";",
+        "const text3 = \"import './inside3';\";",
+      ].join('\n'),
+    });
+    assert.deepEqual([...names].sort(), [
+      'src/default',
+      'src/indent-side',
+      'src/indented',
+      'src/multi',
+      'src/multiline',
+      'src/nospace',
+      'src/req1',
+      'src/req2',
+      'src/req3',
+      'src/side',
+      'src/spaced',
+      'src/star',
+      'src/tab-side',
+      'src/typed',
+    ]);
+  });
+
+  it('handles whitespace and boundary variants for aliased imports', () => {
+    const aliases: readonly PathAlias[] = [
+      {
+        prefix: 'pkg/',
+        suffix: '',
+        wildcard: true,
+        targets: ['src/pkg/*'],
+      },
+      {
+        prefix: '@exact',
+        suffix: '',
+        wildcard: false,
+        targets: ['src/exact.ts'],
+      },
+      {
+        prefix: 'literal',
+        suffix: '',
+        wildcard: false,
+        targets: ['src/lit/*/mod.ts'],
+      },
+      {
+        prefix: 'at/',
+        suffix: '/x',
+        wildcard: true,
+        targets: ['src/at/*/thing.ts'],
+      },
+      {
+        prefix: 'abc',
+        suffix: 'c',
+        wildcard: true,
+        targets: ['src/edge/*.ts'],
+      },
+    ];
+    const names = collectModuleImports({
+      path: 'src/main.ts',
+      body: [
+        "  import   { a, b }   from   'pkg/one';",
+        "export   *   from\t'pkg/two';",
+        "import  type   { X } from 'pkg/typed';",
+        '   import { Y } from "pkg/indented";',
+        "import   'pkg/side';",
+        "  import\t'pkg/tabside';",
+        "const   longName   =   require (   'pkg/req1'   );",
+        "let value=require('pkg/req2');",
+        "import defaultName from 'pkg/default';",
+        "import {\n  first,\n  second\n} from 'pkg/multiline';",
+        "import { exact } from '@exact';",
+        "import literal from 'literal';",
+        "import { edge } from 'at//x';",
+        "import { short } from 'abc';",
+        "import { external } from 'external-package';",
+        "const text = \"import x from 'pkg/inside';\";",
+        "const text2 = \"require('pkg/inside2')\";",
+        "const text3 = \"import 'pkg/inside3';\";",
+      ].join('\n'),
+      aliases,
+    });
+    assert.deepEqual([...names].sort(), [
+      'src/at/thing',
+      'src/exact',
+      'src/lit/*/mod',
+      'src/pkg/default',
+      'src/pkg/indented',
+      'src/pkg/multiline',
+      'src/pkg/one',
+      'src/pkg/req1',
+      'src/pkg/req2',
+      'src/pkg/side',
+      'src/pkg/tabside',
+      'src/pkg/two',
+      'src/pkg/typed',
+    ]);
+  });
+
+  it('handles whitespace variants in Python, Rust, PHP, Java, and Go imports', () => {
+    const python = collectModuleImports({
+      path: 'src/pkg/main.py',
+      body: [
+        '  from   .helper   import   value',
+        'from\t..shared.util\timport\thelper',
+        'const text = "from .fake import value";',
+      ].join('\n'),
+    });
+    assert.deepEqual([...python].sort(), [
+      'src/pkg/helper',
+      'src/shared/util',
+    ]);
+
+    const rust = collectModuleImports({
+      path: 'packages/app/src/domain/main.rs',
+      body: [
+        'use crate::lib::util;',
+        '  use crate::indented;',
+        'use   crate::spaced;',
+        'use crate::thing ;',
+        'use local::helper;',
+        'mod sub;',
+        'pub   use   crate::wide::{Thing};',
+        'const text = "use crate::fake;";',
+      ].join('\n'),
+    });
+    assert.deepEqual([...rust].sort(), [
+      'packages/app/src/domain/local/helper',
+      'packages/app/src/domain/sub',
+      'packages/app/src/indented',
+      'packages/app/src/lib/util',
+      'packages/app/src/spaced',
+      'packages/app/src/thing',
+      'packages/app/src/wide/',
+    ]);
+
+    const rustWithoutSourceDir = collectModuleImports({
+      path: 'packages/lib/foo.rs',
+      body: 'use crate::thing;',
+    });
+    assert.deepEqual([...rustWithoutSourceDir], ['packages/lib/thing']);
+
+    const php = collectModuleImports({
+      path: 'app/index.php',
+      body: [
+        '  require   "./multi.php";',
+        "\tinclude_once\t__DIR__   .   '/tabbed.php';",
+        'require_once(__DIR__."/paren.php");',
+        "const text = \"require '/fake.php'\";",
+      ].join('\n'),
+    });
+    assert.deepEqual([...php].sort(), [
+      'app/multi',
+      'app/paren',
+      'app/tabbed',
+    ]);
+
+    const java = collectModuleImports({
+      path: 'src/main/java/App.java',
+      body: [
+        '  import   java.util.Map ;',
+        'import   static   java.lang.Math.max;',
+        '\timport\tjava.util.Set;',
+        'const text = "import java.util.Fake;";',
+      ].join('\n'),
+    });
+    assert.deepEqual([...java].sort(), [
+      'java/lang/Math/max',
+      'java/util/Map',
+      'java/util/Set',
+    ]);
+
+    const go = collectModuleImports({
+      path: 'cmd/main.go',
+      body: [
+        'import"fmt"',
+        '  import   "spaced.example/pkg"',
+        'import(',
+        '\t"block.example/one"',
+        ')',
+        'let text = `import "fake.example/pkg"`;',
+      ].join('\n'),
+    });
+    assert.deepEqual([...go].sort(), [
+      'block.example/one',
+      'fmt',
+      'spaced.example/pkg',
+    ]);
+  });
+
+  it('handles Go package suffix boundaries and Java package suffixes', () => {
+    assert.equal(
+      importsTarget(new Set(['pkg/service']), 'src/pkg/service/service.go'),
+      true,
+    );
+    assert.equal(
+      importsTarget(new Set(['pkg/service']), 'src/pkg/service/service.ts'),
+      false,
+    );
+    assert.equal(
+      importsTarget(new Set(['a/b/c']), 'src/c/c.go'),
+      false,
+    );
+    assert.equal(
+      importsTarget(new Set(['a/b/c']), 'src/b/c/c.go'),
+      true,
+    );
+    assert.equal(
+      importsTarget(new Set(['java/util/List']), 'src/myjava/util/List.java'),
+      false,
+    );
+  });
 });

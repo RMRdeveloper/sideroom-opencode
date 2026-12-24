@@ -436,6 +436,17 @@ test('rejects a recommendation field that does not match the selection mode', ()
         prompt: 'Which concerns should the plan cover?',
         selectionMode: 'multiple',
         options: singleOptions,
+        recommendedIndices: [2],
+      },
+      expectedMessage:
+        "Error: recommendedIndices 2 points past the last option of question 'concerns', which has 2 options. Use indexes from 0 to 1.",
+    },
+    {
+      question: {
+        id: 'concerns',
+        prompt: 'Which concerns should the plan cover?',
+        selectionMode: 'multiple',
+        options: singleOptions,
         recommendedIndices: [3],
       },
       expectedMessage:
@@ -546,6 +557,44 @@ test('formats every selection of a multiple-selection answer', () => {
   assert.deepEqual(lines, [
     'Concerns: user selected: 1. Performance, 2. Accessibility',
   ]);
+  assert.deepEqual(
+    formatAnswerLines({
+      questions,
+      answers: [
+        {
+          id: 'concerns',
+          value: 'perf',
+          label: 'Performance',
+          wasCustom: false,
+          outOfScope: false,
+          index: 4,
+          selections: [],
+        },
+        {
+          id: 'concerns',
+          value: 'perf',
+          label: 'Performance',
+          wasCustom: false,
+          outOfScope: false,
+          selections: [],
+        },
+      ],
+    }),
+    ['Concerns: user selected: 4. Performance', 'Concerns: user selected: Performance'],
+  );
+});
+
+test('normalizes non-object arguments and non-JSON values safely', () => {
+  assert.equal(prepareAskArguments(null), null);
+  assert.equal(prepareAskArguments('text'), 'text');
+  assert.equal(prepareAskArguments(42), 42);
+  assert.equal(prepareAskArguments(true), true);
+  assert.equal(prepareAskArguments(Symbol('s')), null);
+  assert.equal(prepareAskArguments(1n), null);
+  assert.deepEqual(
+    prepareAskArguments([null, 'x', 2, false, undefined, () => {}]),
+    [null, 'x', 2, false, null, null],
+  );
 });
 
 test('exposes stable constants and strict questionnaire schema metadata', () => {

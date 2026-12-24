@@ -675,6 +675,500 @@ test('flags suppressed type errors and focused tests with contextual options', (
   }
 });
 
+test('handles whitespace and boundary variants in swallowed-error patterns', () => {
+  const tsSwallow = [
+    'try{}catch(e){}',
+    'try{}catch{}',
+    'try{}catch   (e)   {   }',
+    'try\n{}\ncatch\n(e)\n{\n}',
+    'try{}catch(e){return;}',
+    'try{}catch(e){  return  null ;  }',
+    'try{}catch{return void   0;}',
+    'try{}catch(e){return null}',
+    'try{}catch(e){ return;   }',
+    'run().catch(()=>{})',
+    'run().catch((e)=>false)',
+    'run().catch(  (  error  )  =>  {   }  )',
+    'run().catch(( ) => null )',
+    'try{}catch(e){console.error(e);console.warn(e);}',
+    'try{}catch  (e)  {   console.error(e);   console.warn(e);   }',
+  ];
+  for (const source of tsSwallow) {
+    assert.deepEqual(
+      ruleIdsForLines(source.split('\n')),
+      ['explicit-error-handling'],
+      source,
+    );
+  }
+  for (const source of [
+    'if err!=nil{}',
+    'if   err   !=   nil   {   }',
+    '\tif\terr\t!=\tnil\t{\t}',
+    'if err != nil {  _  =  err ; }',
+    'if err!=nil{_=err;}',
+    'if   err   !=   nil   {   _   =   err   }',
+  ]) {
+    assert.deepEqual(
+      ruleIdsForLines(source.split('\n'), LANGUAGE.go),
+      ['explicit-error-handling'],
+      source,
+    );
+  }
+  for (const source of [
+    'let   _   =   save();',
+    'let _=save();',
+    '\tlet\t_\t=\tsave();',
+    '  save().ok() ;',
+    'save().ok();   ',
+    '\tsave().ok();\t',
+  ]) {
+    assert.deepEqual(
+      ruleIdsForLines([source], LANGUAGE.rust),
+      ['explicit-error-handling'],
+      source,
+    );
+  }
+  for (const source of [
+    '  let value = save().ok();',
+    '  const value = save().ok();',
+    '  static VALUE: bool = save().ok();',
+  ]) {
+    assert.deepEqual(ruleIdsForLines([source], LANGUAGE.rust), [], source);
+  }
+  const multiline = evaluateAddedLines(LANGUAGE.typescript, [
+    { line: 1, text: 'const ok = 1;' },
+    { line: 2, text: 'try {' },
+    { line: 3, text: '  work();' },
+    { line: 4, text: '} catch (e) {}' },
+  ]);
+  assert.deepEqual(
+    multiline
+      .filter((item) => item.ruleId === 'explicit-error-handling')
+      .map((item) => item.line),
+    [4],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(
+      ['except ValueError:', '    pass   ', '    return   None'],
+      LANGUAGE.python,
+    ),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsFor('try { work(); } catch {}', LANGUAGE.generic),
+    [],
+  );
+});
+
+test('handles whitespace variants in comments, debug markers, explicit any, focused tests, and aliases', () => {
+  for (const source of [
+    '//TODO: no space',
+    '//   TODO: multiple spaces',
+    '#TODO',
+    '/*TODO*/',
+  ]) {
+    assert.deepEqual(ruleIdsFor(source), ['comments'], source);
+  }
+  for (const source of [
+    '   // if (x) work();',
+    '//if (x) work();',
+    '   // note;',
+    '// note;   ',
+    '   // if (x) work()',
+    '//if (x) work()',
+  ]) {
+    assert.deepEqual(ruleIdsFor(source), ['comments'], source);
+  }
+  for (const source of [
+    '//TODO: ignored outside comment',
+  ]) {
+    assert.deepEqual(ruleIdsFor(source), ['comments'], source);
+  }
+  assert.deepEqual(ruleIdsFor('const value = 1; // note;'), []);
+  for (const source of [
+    '// note; const value = 1',
+    '// ordinary comment',
+    'save().ok(); const value = 1;',
+  ]) {
+    assert.deepEqual(ruleIdsFor(source), [], source);
+  }
+  assert.deepEqual(
+    ruleIdsForLines(['const value = let _ = save();'], LANGUAGE.rust),
+    [],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['if x:return 1'], LANGUAGE.python),
+    ['braced-conditionals'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['if x:   return 1'], LANGUAGE.python),
+    ['braced-conditionals'],
+  );
+  assert.deepEqual(
+    ruleIdsFor('value = if x: return 1', LANGUAGE.python),
+    [],
+  );
+  assert.deepEqual(
+    ruleIdsFor('try{}catch{console.error(e);}', LANGUAGE.typescript),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsFor('try{}catch(e){console.error(e)   ;   console.warn(e);}', LANGUAGE.typescript),
+    ['explicit-error-handling'],
+  );
+  for (const source of ['//@ts-ignore', '//   @ts-ignore', '/*@ts-ignore*/']) {
+    assert.deepEqual(ruleIdsFor(source), ['suppressed-type-errors'], source);
+  }
+  for (const [source, language] of [
+    ['function   f(temp) {}', LANGUAGE.typescript],
+    ['function f (temp) {}', LANGUAGE.typescript],
+    ['def   f(temp):', LANGUAGE.python],
+    ['def f (temp):', LANGUAGE.python],
+    ['fn   f(tmp: i32) {}', LANGUAGE.rust],
+    ['fn f (tmp: i32) {}', LANGUAGE.rust],
+    ['(temp)=>1', LANGUAGE.typescript],
+    ['(temp)   => 1', LANGUAGE.typescript],
+  ] as const) {
+    assert.deepEqual(ruleIdsFor(source, language), ['clear-names'], source);
+  }
+
+  for (const [language, source] of [
+    [LANGUAGE.typescript, 'console.log (value);'],
+    [LANGUAGE.typescript, 'console.log\t(value);'],
+    [LANGUAGE.javascript, 'console.debug   (value);'],
+    [LANGUAGE.python, 'breakpoint ()'],
+    [LANGUAGE.python, 'breakpoint (   )'],
+    [LANGUAGE.go, 'fmt.Println (value)'],
+    [LANGUAGE.rust, 'dbg! (value)'],
+    [LANGUAGE.php, 'var_dump ($value);'],
+    [LANGUAGE.php, 'dd ($value);'],
+    [LANGUAGE.php, 'dump ($value);'],
+  ] as const) {
+    assert.deepEqual(ruleIdsFor(source, language), ['debug-artifacts'], source);
+  }
+
+  for (const source of [
+    'result = any[];',
+    'result = any   [   ];',
+    'result = any\t[\t];',
+    'result = any [];',
+    'result = any [ ];',
+    'result = Foo<any>;',
+    'result = Foo<any | string>;',
+    'result = Foo<Array<any>>;',
+    'result = Foo$<any>;',
+    'const value = item as   any;',
+    'const value = item as\tany;',
+    'const value = item satisfies   any;',
+    'const value = item keyof   any;',
+    'interface Payload{value:any;}',
+    'interface   Payload   {   value   :   any ; }',
+    'interface Box<T> { value: any; }',
+    'interface Box   <T> { value: any; }',
+    'interface Box<Type> { value: any; }',
+    'interface Box { first: string; second: any; }',
+    'const   value: any = 1;',
+    'const value : any = 1;',
+    'const value   :   any = 1;',
+    'const value:any = 1;',
+    'let\tvalue:\tany = 1;',
+    'var value: any = 1;',
+    'function f(value: any) {}',
+    'function f(value?: any) {}',
+    'function f( value : any ) {}',
+    'function f(   value   :   any   ) {}',
+    'function f(value:any) {}',
+    'function f(...value: any[]) {}',
+    'function f():any {}',
+    'function f()   :   any {}',
+    'function f(): any | string {}',
+    'const f = (): any => 1;',
+    '  public value: any = 1;',
+    'public value: any = 1;',
+    '  public value: any;',
+    '  public value?: any = 1;',
+    '  public value!: any;',
+    '  public   readonly   value: any = 1;',
+    '  public value : any = 1;',
+    '  public value:any = 1;',
+    '  public value   :   any = 1;',
+    '  static $value: any = 1;',
+    '  public handler: () => any = fn;',
+    '  public value: { a: any } = obj;',
+    'type Obj = { a: string; b: any };',
+    'type Arr = [string; any];',
+    'type Deep = { inner: { value: any } };',
+    'type Generic<T extends string> = any;',
+    'type Box<T> = { value: any };',
+    'type Box   <Type> = any;',
+    'type Alias=any;',
+    'type   Alias = { value: any };',
+    'type T = Foo.bar + any;',
+    'type T = typeof string | any;',
+    'result = Foo<Bar, any>;',
+    'interface Payload{value: string | any;}',
+    'value: any',
+    'value: string | any',
+    'function f(): string | any {}',
+    'type T = ({ a: string; b: any });',
+    'type T = { a: any',
+    'type T = ({ a: string }) => any;',
+    'type T = (string | any);',
+    'type T = { a: [string; any] };',
+  ]) {
+    assert.deepEqual(ruleIdsFor(source), ['explicit-any'], source);
+  }
+  for (const source of [
+    'result = left<any> right;',
+    'type Safe = typeof   any;',
+    'const value: typeof any = x;',
+    'const value: typeof   any = x;',
+    'type T = { any   : string };',
+    'type T = { any\t: string };',
+    'type T = Foo. any;',
+    'type T = { any?   : string };',
+    'type T = { any   ? : string };',
+    'type T = { a: string; }; const value = any;',
+    'type T = { a: { b: string } }; const value = any;',
+    'type T = [string, number]; const value = any;',
+    'type T = (string); const value = any;',
+    '  import { value as any } from "./x.js";',
+    'import   { value as any } from "./x.js";',
+  ]) {
+    assert.deepEqual(ruleIdsFor(source), [], source);
+  }
+  for (const source of [
+    '  import fake from "./x.js"; const value = import { x as any };',
+  ]) {
+    assert.deepEqual(ruleIdsFor(source), ['explicit-any'], source);
+  }
+  for (const source of [
+    'it.only(x)',
+    'it.only   (x)',
+    'test.only(x)',
+    'fit(x)',
+  ]) {
+    assert.deepEqual(
+      evaluateAddedLines(
+        LANGUAGE.typescript,
+        [{ line: 1, text: source }],
+        { testFile: true },
+      ).map((item) => item.ruleId),
+      ['focused-tests'],
+      source,
+    );
+  }
+  for (const source of ['unit.only(x)', 'contest.only(x)', 'mit.only(x)']) {
+    assert.deepEqual(
+      evaluateAddedLines(
+        LANGUAGE.typescript,
+        [{ line: 1, text: source }],
+        { testFile: true },
+      ),
+      [],
+      source,
+    );
+  }
+});
+
+test('reports exact messages and covers contextual edge branches', () => {
+  assert.equal(
+    ruleIdsForLines(['const helper = 1;'], LANGUAGE.javascript)[0],
+    undefined,
+  );
+  assert.deepEqual(
+    evaluateAddedLines(LANGUAGE.javascript, [
+      { line: 1, text: 'type Alias = any;' },
+    ]),
+    [],
+  );
+  const sparse: AddedLine[] = [];
+  sparse[1] = { line: 2, text: '// TODO' };
+  assert.deepEqual(
+    evaluateAddedLines(LANGUAGE.typescript, sparse).map((item) => [
+      item.ruleId,
+      item.line,
+    ]),
+    [['comments', 2]],
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: 'if (a) return 1;' },
+    ])[0]?.message,
+    '[braced-conditionals] Wrap the conditional body in braces.',
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.python, [
+      { line: 1, text: 'if x: return 1' },
+    ])[0]?.message,
+    '[braced-conditionals] Put the suite on its own indented line.',
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: '// TODO: fix' },
+    ])[0]?.message,
+    '[comments] Remove stale TODO/FIXME or commented-out code; keep only non-obvious intent.',
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: 'console.log(x);' },
+    ])[0]?.message,
+    '[debug-artifacts] Remove debug output before finishing.',
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: 'const temp = 1;' },
+    ])[0]?.message,
+    "[clear-names] Rename 'temp' to a name that reveals its role.",
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: 'const value: any = 1;' },
+    ])[0]?.message,
+    "[explicit-any] Replace 'any' with the type the value actually has; use 'unknown' only when it must be narrowed first.",
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: '// @ts-ignore' },
+    ])[0]?.message,
+    "[suppressed-type-errors] Replace '@ts-ignore' or '@ts-nocheck' with '@ts-expect-error' and an explanation, or fix the type.",
+  );
+  assert.equal(
+    evaluateAddedLines(
+      LANGUAGE.typescript,
+      [{ line: 1, text: 'it.only(x)' }],
+      { testFile: true },
+    )[0]?.message,
+    '[focused-tests] Remove .only or a focused test call so the whole suite runs.',
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: 'try { work(); } catch (e) {}' },
+    ])[0]?.message,
+    '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
+  );
+
+  for (const [source, addedLine, expected] of [
+    ['if (a', 1, []],
+    ['if (a)', 1, []],
+    ['if (a) { work(); }', 1, []],
+    ['if (a) work();\nconst value = 1;', 2, []],
+    ['if (a) { work(); } else', 1, []],
+    ['if (a) { work(); }\nelse\n  work();', 1, []],
+    ['if (a) { work(); } else work();', 1, [['braced-conditionals', 1]]],
+  ] as const) {
+    assert.deepEqual(
+      evaluateContextualChange(
+        LANGUAGE.typescript,
+        source,
+        [{ line: addedLine, text: source.split('\n')[addedLine - 1] ?? '' }],
+      ).map((item) => [item.ruleId, item.line]),
+      expected,
+      source,
+    );
+  }
+  assert.deepEqual(
+    evaluateContextualChange(
+      LANGUAGE.typescript,
+      'if (a) { work(); }',
+      [{ line: 1, text: 'if (a) { work(); }' }],
+    ),
+    [],
+  );
+  assert.deepEqual(
+    evaluateContextualChange(
+      LANGUAGE.typescript,
+      'const ok = 1;\ntry {\n  work();\n} catch (e) {}',
+      [{ line: 4, text: '} catch (e) {}' }],
+    ).map((item) => [item.ruleId, item.line, item.message]),
+    [
+      [
+        'explicit-error-handling',
+        4,
+        '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
+      ],
+    ],
+  );
+  assert.deepEqual(
+    evaluateContextualChange(
+      LANGUAGE.typescript,
+      'if (a) work();',
+      [{ line: 1, text: 'if (a) work();' }],
+    ).map((item) => [item.ruleId, item.line, item.message]),
+    [
+      [
+        'braced-conditionals',
+        1,
+        '[braced-conditionals] Wrap the conditional body in braces.',
+      ],
+    ],
+  );
+  assert.deepEqual(
+    evaluateContextualChange(
+      LANGUAGE.python,
+      'except ValueError:\n\n    pass',
+      [{ line: 3, text: '    pass' }],
+    ).map((item) => [item.ruleId, item.line]),
+    [['explicit-error-handling', 3]],
+  );
+  assert.deepEqual(
+    evaluateContextualChange(
+      LANGUAGE.typescript,
+      'try { work(); }\ncatch (e) {\n}',
+      [{ line: 3, text: '}' }],
+    ).map((item) => [item.ruleId, item.line]),
+    [['explicit-error-handling', 3]],
+  );
+  assert.deepEqual(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: 'const value = 1;' },
+      { line: 2, text: 'if (a) return 1;' },
+    ])
+      .filter((item) => item.ruleId === 'braced-conditionals')
+      .map((item) => item.line),
+    [2],
+  );
+  assert.deepEqual(
+    evaluateAddedLines(LANGUAGE.typescript, [
+      { line: 1, text: 'if (a) { work(); }' },
+      { line: 2, text: 'else' },
+      { line: 3, text: '  if (b) return 1;' },
+    ])
+      .filter((item) => item.ruleId === 'braced-conditionals')
+      .map((item) => item.line),
+    [2],
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.python, [
+      { line: 1, text: 'except ValueError: pass' },
+    ]).find((item) => item.ruleId === 'explicit-error-handling')?.message,
+    '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
+  );
+  assert.equal(
+    evaluateAddedLines(LANGUAGE.python, [
+      { line: 1, text: 'except ValueError:' },
+      { line: 2, text: '    pass' },
+    ]).find((item) => item.ruleId === 'explicit-error-handling')?.message,
+    '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
+  );
+  assert.deepEqual(
+    evaluateAddedLines(LANGUAGE.python, [
+      { line: 10, text: 'try:\n  work()\nexcept ValueError:\n  pass' },
+    ])
+      .filter((item) => item.ruleId === 'explicit-error-handling')
+      .map((item) => item.line),
+    [3],
+  );
+  assert.deepEqual(
+    evaluateContextualChange(
+      LANGUAGE.typescript,
+      'try{}catch(e){}',
+      [{ line: 1, text: 'try{}catch(e){}' }],
+    ).map((item) => item.line),
+    [1],
+  );
+});
+
 test('evaluates contextual conditionals, swallows, python blocks, and test files', () => {
   const tsSource = [
     "import { value } from './dep';",

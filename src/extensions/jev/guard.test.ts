@@ -98,6 +98,7 @@ async function createGuard(options: {
   readonly handler?: GuardHandler;
   readonly sessionEvents?: SessionEvents;
   readonly isSessionRunning?: (sessionID: string) => boolean;
+  readonly useDefaultSettings?: boolean;
 } = {}): Promise<GuardEnv> {
   const root = mkdtempSync(join(tmpdir(), 'sideroom-jev-guard-'));
   mkdirSync(join(root, 'src'), { recursive: true });
@@ -138,7 +139,8 @@ async function createGuard(options: {
     report: () => {
       env.reportCount += 1;
     },
-    loadSettings: () => settings.value,
+    loadSettings:
+      options.useDefaultSettings === true ? undefined : () => settings.value,
     sessionEvents: options.sessionEvents,
     isSessionRunning: options.isSessionRunning,
   });
@@ -1126,6 +1128,73 @@ describe('jev guard failures and control', () => {
         } finally {
           cleanup(cancelledEnv);
         }
+      },
+    );
+  });
+  it('uses default settings when no loader is supplied', async () => {
+    await withGuard(
+      {
+        apiKey: 'ts_key',
+        useDefaultSettings: true,
+        handler: responseWith({}, { model: 'jev-default' }),
+      },
+      async (env) => {
+        await completeWrite(env, {
+          path: 'src/default-settings.ts',
+          content: 'export const defaultSettings = 1;\n',
+          id: 'default_settings',
+        });
+        await env.bus.waitForSettle('ses_1');
+        assert.equal(env.requests.length, 1);
+        assert.equal(
+          payloadFor(env.requests[0]!).model,
+          env.settings.value.jev.model,
+        );
+        assert.equal(env.reportCount, 2);
+      },
+    );
+  });
+
+  it('cancels active and queued reviews on the next prompt', async () => {
+    let release: ((response: JevHttpResponse) => void) | undefined;
+    await withGuard(
+      {
+        apiKey: 'ts_key',
+        settings: { concurrency: 1 },
+        handler: () => new Promise<JevHttpResponse>((resolve) => {
+          release = resolve;
+        }),
+      },
+      async (env) => {
+        writeFileSync(join(env.root, 'src', 'active.ts'), 'export const a = 1;\n');
+        await beforeTool(env, {
+          id: 'prompt_active',
+          input: { path: 'src/active.ts', content: 'export const a = 2;\n' },
+        });
+        await afterTool(env, {
+          id: 'prompt_active',
+          input: { path: 'src/active.ts' },
+        });
+        await tick();
+        assert.equal(env.requests.length, 1);
+
+        writeFileSync(join(env.root, 'src', 'queued.ts'), 'export const q = 1;\n');
+        await beforeTool(env, {
+          id: 'prompt_queued',
+          input: { path: 'src/queued.ts', content: 'export const q = 2;\n' },
+        });
+        await afterTool(env, {
+          id: 'prompt_queued',
+          input: { path: 'src/queued.ts' },
+        });
+
+        await prompt(env);
+        assert.equal(env.requests[0]?.signal?.aborted, true);
+        assert.equal(env.globalState.calls, 0);
+        release?.({ status: 200, text: JSON.stringify({ answers: {} }) });
+        await env.bus.waitForSettle('ses_1');
+        assert.equal(env.requests.length, 1);
+        assert.equal(env.reportCount, 1);
       },
     );
   });

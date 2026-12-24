@@ -165,6 +165,12 @@ describe('review state helpers', () => {
     assert.deepEqual(state, createReviewState());
   });
 
+  it('exposes non-empty review steer instructions with distinct purposes', () => {
+    assert.ok(REVIEW_STEER.includes('loaded Sideroom language guide'));
+    assert.ok(WORKFLOW_REVIEW_STEER.includes('semantic notes'));
+    assert.ok(REVIEW_NOTES_STEER.includes('More semantic notes'));
+  });
+
   it('selects review, workflow, retry, and notes steers with limits', () => {
     const defaults = createReviewState();
     assert.equal(pendingReviewSteer(defaults), undefined);
@@ -301,6 +307,18 @@ describe('review state helpers', () => {
       missingTestsForNonTrivialSource: true,
       largeDiffWithoutJev: false,
     });
+    assert.equal(
+      collectReviewSignals({
+        state: stateWith({
+          sourceFiles: new Set(['src/a.ts']),
+          addedSourceLines: 15,
+        }),
+        rulesStatus: undefined,
+        hasJevNotes: false,
+        settings: reviewSettings,
+      }).missingTestsForNonTrivialSource,
+      false,
+    );
 
     const degraded = collectReviewSignals({
       state: stateWith(),
@@ -436,6 +454,36 @@ describe('review state helpers', () => {
 });
 
 describe('review guard hooks', () => {
+  it('uses default options, ignores orphaned after hooks, and reviews a large diff', async () => {
+    await withTempDir(async (root) => {
+      const host = createFakeOpenCodeHost(root);
+      const bus = createSideroomBus();
+      await registerReviewGuard(host.ctx, bus);
+      await afterTool(host, {
+        id: 'orphan_write',
+        input: { path: 'src/orphan.ts' },
+      });
+      await host.runIdle('ses_1');
+      assert.equal(host.syntheticCalls.length, 0);
+
+      for (let index = 1; index <= 3; index += 1) {
+        const path = `src/default${String(index)}.ts`;
+        const content = `export const value${String(index)} = ${String(index)};\n`;
+        await beforeTool(host, { id: `default_${String(index)}`, input: { path, content } });
+        await afterTool(host, { id: `default_${String(index)}`, input: { path } });
+      }
+      await host.runIdle('ses_1');
+      assert.equal(host.syntheticCalls.length, 1);
+      const text = host.syntheticCalls[0]?.text ?? '';
+      assert.ok(text.startsWith(REVIEW_STEER));
+      assert.match(
+        text,
+        /Changed files this turn: `src\/default1\.ts`, `src\/default2\.ts`, `src\/default3\.ts`\./,
+      );
+      assert.match(text, /several source files or many lines/);
+    });
+  });
+
   it('tracks mutations and formats files, rules, missing tests, and large diffs', async () => {
     await withTempDir(async (root) => {
       const host = createFakeOpenCodeHost(root);

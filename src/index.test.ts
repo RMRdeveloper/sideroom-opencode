@@ -243,4 +243,152 @@ describe('sideroom-opencode server plugin (end-to-end)', () => {
       rmSync(configDir, { recursive: true, force: true });
     }
   });
+
+  it('handles RPC input edge cases, modified files, key clearing, and cleanup', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sideroom-e2e-rpc-'));
+    const configDir = mkdtempSync(join(tmpdir(), 'sideroom-e2e-rpc-cfg-'));
+    const previousConfigDir = process.env.SIDEROOM_CONFIG_DIR;
+    process.env.SIDEROOM_CONFIG_DIR = configDir;
+
+    try {
+      const host = createFakeOpenCodeHost(root);
+      const cleanup = await plugin.setup(host.ctx);
+
+      assert.deepEqual(await host.invokeRpc('sideroom', 'tuiAttach', null), {
+        ok: true,
+      });
+      assert.deepEqual(
+        await host.invokeRpc('sideroom', 'tuiAttach', {
+          clientId: 42,
+          activeSessionID: false,
+        }),
+        { ok: true },
+      );
+      assert.deepEqual(await host.invokeRpc('sideroom', 'tuiDetach', null), {
+        ok: true,
+      });
+      assert.deepEqual(await host.invokeRpc('sideroom', 'getBoard', null), {
+        sessionID: '',
+        items: [],
+      });
+      assert.deepEqual(
+        await host.invokeRpc('sideroom', 'getPendingAsk', 42),
+        { pending: null },
+      );
+      assert.deepEqual(await host.invokeRpc('sideroom', 'submitAsk', {}), {
+        ok: false,
+      });
+
+      const initialModified = (await host.invokeRpc(
+        'sideroom',
+        'getModifiedFiles',
+        { sessionID: 'ses_files' },
+      )) as { sessionID: string; files: unknown[]; cwd: string };
+      assert.equal(initialModified.sessionID, 'ses_files');
+      assert.deepEqual(initialModified.files, []);
+      assert.equal(initialModified.cwd, root);
+
+      await host.runToolAfter({
+        tool: 'write',
+        codemode: false,
+        sessionID: 'ses_files' as never,
+        agent: 'build' as never,
+        messageID: 'msg_1' as never,
+        id: 'write_rpc' as never,
+        input: { path: 'src/file.ts', content: 'export const x = 1;\n' },
+        status: 'completed',
+        result: { content: 'ok' },
+      } as never);
+      const modified = (await host.invokeRpc(
+        'sideroom',
+        'getModifiedFiles',
+        { sessionID: 'ses_files' },
+      )) as { files: Array<{ path: string }> };
+      assert.deepEqual(
+        modified.files.map((file) => file.path),
+        [join(root, 'src', 'file.ts')],
+      );
+      assert.ok(
+        host.rpcEvents.some(
+          (event) =>
+            event.name === 'filesUpdated'
+            && (event.data as { sessionID?: string }).sessionID === 'ses_files',
+        ),
+      );
+
+      assert.deepEqual(
+        await host.invokeRpc('sideroom', 'clearModifiedFiles', {
+          sessionID: 'ses_files',
+        }),
+        { ok: true },
+      );
+      const clearedModified = (await host.invokeRpc(
+        'sideroom',
+        'getModifiedFiles',
+        { sessionID: 'ses_files' },
+      )) as { files: unknown[] };
+      assert.deepEqual(clearedModified.files, []);
+      assert.ok(
+        host.rpcEvents.filter((event) => event.name === 'filesUpdated').length
+          >= 2,
+      );
+
+      const clearedKey = (await host.invokeRpc(
+        'sideroom',
+        'clearJevKey',
+        {},
+      )) as { status: string };
+      assert.equal(clearedKey.status, 'noKey');
+      const retried = (await host.invokeRpc(
+        'sideroom',
+        'retryJev',
+        {},
+      )) as { status: string };
+      assert.equal(retried.status, 'noKey');
+
+      await host.invokeRpc('sideroom', 'tuiAttach', {
+        clientId: 'tui_cleanup',
+        activeSessionID: 'ses_cleanup',
+      });
+      if (typeof cleanup === 'function') {
+        await cleanup();
+      }
+      await assert.rejects(
+        () =>
+          Promise.race([
+            host.invokeTool(
+              'sideroom_ask',
+              {
+                questions: [
+                  {
+                    id: 'q',
+                    prompt: 'Continue?',
+                    options: [
+                      { value: 'a', label: 'A' },
+                      { value: 'b', label: 'B' },
+                    ],
+                    recommendationIndex: 0,
+                  },
+                ],
+              },
+              { sessionID: 'ses_cleanup' as never },
+            ),
+            new Promise((_resolve, reject) => {
+              setTimeout(() => {
+                reject(new Error('ask stayed pending'));
+              }, 200);
+            }),
+          ]),
+        /interactive window/i,
+      );
+    } finally {
+      if (previousConfigDir === undefined) {
+        delete process.env.SIDEROOM_CONFIG_DIR;
+      } else {
+        process.env.SIDEROOM_CONFIG_DIR = previousConfigDir;
+      }
+      rmSync(root, { recursive: true, force: true });
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
 });
