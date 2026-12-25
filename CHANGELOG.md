@@ -1,5 +1,11 @@
 # @rmrdeveloper/sideroom-opencode
 
+## 2.0.4
+
+### Patch Changes
+
+- f8e4801: Optimize packaged skill descriptions and skill validation checks for the OpenCode v2 harness (explicit `Use ... when` triggers for the `skill` tool, single-line TUI leads, XML safety, and user-invoked `@skill-id` references for `autoinvoke: false` skills).
+
 ## 2.0.3
 
 ### Patch Changes

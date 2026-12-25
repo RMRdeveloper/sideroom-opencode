@@ -1,6 +1,6 @@
 {
   "name": "@rmrdeveloper/sideroom-opencode",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Make \"done\" mean done for OpenCode v2. Asks before it guesses, enforces your coding rules, and reviews changes before finishing.",
   "type": "module",
   "exports": {
