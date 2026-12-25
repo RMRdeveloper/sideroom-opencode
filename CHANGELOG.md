@@ -1,5 +1,11 @@
 # @rmrdeveloper/sideroom-opencode
 
+## 2.0.3
+
+### Patch Changes
+
+- 9e9dcf5: Align turn lifecycle, rule breaker resets, `apply_patch` gating, revert/delete cleanup, and Jev review tracking with `sideroom-pi` and `sideroom-dsh`.
+
 ## 2.0.2
 
 ### Patch Changes
