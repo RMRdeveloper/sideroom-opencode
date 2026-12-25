@@ -25,6 +25,7 @@ import { readFileIfExists } from '../../shared/read-file.ts';
 import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { isTestPath } from '../../shared/source-path.ts';
+import { registerTurnStart } from '../../shared/turn-lifecycle.ts';
 import {
   ALL_RULE_IDS,
   RULE_LABEL,
@@ -171,18 +172,27 @@ export async function registerRulesGuard(
     rulesStatusSnapshot(sessions.get(sessionID)),
   );
 
-  await ctx.session.hook('prompt', (event) => {
-    if (options.isSessionRunning?.(event.sessionID) === true) {
-      return;
-    }
-    resetRulesState(sessions.get(event.sessionID));
+  await registerTurnStart(ctx, options, (sessionID) => {
+    resetRulesState(sessions.get(sessionID));
   });
 
-  options.sessionEvents?.on('session.compaction.ended', (event) => {
+  const resetSession = (event: {
+    readonly sessionID: string | undefined;
+  }): void => {
     if (event.sessionID === undefined) {
       return;
     }
     resetRulesState(sessions.get(event.sessionID));
+  };
+  options.sessionEvents?.on('session.compaction.ended', resetSession);
+  options.sessionEvents?.on('session.forked', resetSession);
+  options.sessionEvents?.on('session.revert.staged', resetSession);
+  options.sessionEvents?.on('session.revert.committed', resetSession);
+  options.sessionEvents?.on('session.revert.cleared', resetSession);
+  options.sessionEvents?.on('session.deleted', (event) => {
+    if (event.sessionID !== undefined) {
+      sessions.delete(event.sessionID);
+    }
   });
 
   await ctx.tool.hook('execute.before', (event) => {
@@ -201,12 +211,14 @@ export async function registerRulesGuard(
     const blockedReasons: string[] = [];
     const hitRules = new Set<RuleId>();
     const blockingRules = new Set<RuleId>();
+    let checkedProposal = false;
 
     for (const operation of operations) {
       const proposal = toProposedChange(operation, cwd);
       if (proposal === undefined) {
         continue;
       }
+      checkedProposal = true;
       const violations =
         proposal.source === undefined
           ? []
@@ -244,7 +256,7 @@ export async function registerRulesGuard(
       }
     }
 
-    if (hitRules.size > 0) {
+    if (checkedProposal) {
       updateCleanBreakers(state, hitRules, rulesSettings.resetAfter);
     }
     if (blockedReasons.length > 0) {
@@ -362,7 +374,7 @@ function toProposedChange(
       uncertain: proposed === undefined,
     };
   }
-  const previous = readExisting(cwd, operation.path);
+  const previous = readExisting(cwd, operation.sourcePath ?? operation.path);
   const proposed =
     previous === undefined
       ? undefined

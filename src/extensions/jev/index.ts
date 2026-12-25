@@ -54,6 +54,7 @@ export interface RegisterJevOptions {
   readonly transport?: JevTransport;
   readonly sessionEvents?: SessionEvents;
   readonly isSessionRunning?: (sessionID: string) => boolean;
+  readonly isSubagent?: (sessionID: string) => Promise<boolean>;
   readonly onJevUpdated?: (snapshot: JevSnapshot) => void;
 }
 
@@ -110,6 +111,7 @@ export async function registerJev(
     loadSettings: readSettings,
     sessionEvents: options.sessionEvents,
     isSessionRunning: options.isSessionRunning,
+    isSubagent: options.isSubagent,
     report: () => {
       notify();
     },
@@ -147,15 +149,18 @@ export async function registerJev(
     setApiKey(apiKey) {
       storeApiKey(configPath, apiKey);
       resetJevGlobal(globalState);
+      guard.resetAll();
       return notify();
     },
     clearApiKey() {
       clearStoredKey(configPath);
       resetJevGlobal(globalState);
+      guard.resetAll();
       return notify();
     },
     retry() {
       resetJevGlobal(globalState);
+      guard.resetAll();
       return notify();
     },
     dispose() {

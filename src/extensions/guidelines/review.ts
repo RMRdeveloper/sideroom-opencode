@@ -17,6 +17,7 @@ import { isMissingFile } from '../../shared/read-file.ts';
 import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { isSourcePath, isTestPath } from '../../shared/source-path.ts';
+import { registerTurnStart } from '../../shared/turn-lifecycle.ts';
 import { hasTestSetup } from './test-setup.ts';
 
 export const REVIEW_STEER =
@@ -116,6 +117,20 @@ export function pendingReviewSteer(
   return undefined;
 }
 
+export function clearPendingReview(state: ReviewState): void {
+  if (!state.steeredThisTurn) {
+    state.mutated = false;
+    state.mutatedCode = false;
+  }
+  state.mutatedSinceReview = false;
+  state.mutatedCodeSinceReview = false;
+  state.mutatedTest = false;
+  state.addedSourceLines = 0;
+  state.changedFiles.clear();
+  state.sourceFiles.clear();
+  state.notes = [];
+}
+
 export function markReviewSteered(
   state: ReviewState,
   { countPass = true }: { readonly countPass?: boolean } = {},
@@ -209,13 +224,25 @@ export async function registerReviewGuard(
     options.loadSettings ?? (() => DEFAULT_SIDEROOM_SETTINGS);
   const detectTestSetup = options.hasTestSetup ?? hasTestSetup;
   const sessions = createSessionRegistry(createReviewState);
-  const pendingMutations = new Map<string, readonly PendingMutationSummary[]>();
-
-  await ctx.session.hook('prompt', (event) => {
-    if (options.isSessionRunning?.(event.sessionID) === true) {
-      return;
+  const pendingMutations = new Map<
+    string,
+    {
+      readonly sessionID: string;
+      readonly summaries: readonly PendingMutationSummary[];
     }
-    resetReviewTurn(sessions.get(event.sessionID));
+  >();
+
+  const clearSessionPendingMutations = (sessionID: string): void => {
+    for (const [callID, entry] of pendingMutations) {
+      if (entry.sessionID === sessionID) {
+        pendingMutations.delete(callID);
+      }
+    }
+  };
+
+  await registerTurnStart(ctx, options, (sessionID) => {
+    clearSessionPendingMutations(sessionID);
+    resetReviewTurn(sessions.get(sessionID));
   });
 
   const resetEventTurn = (event: {
@@ -224,10 +251,19 @@ export async function registerReviewGuard(
     if (event.sessionID === undefined) {
       return;
     }
+    clearSessionPendingMutations(event.sessionID);
     resetReviewTurn(sessions.get(event.sessionID));
   };
+  options.sessionEvents?.on('session.revert.staged', resetEventTurn);
   options.sessionEvents?.on('session.revert.committed', resetEventTurn);
   options.sessionEvents?.on('session.revert.cleared', resetEventTurn);
+  options.sessionEvents?.on('session.deleted', (event) => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    clearSessionPendingMutations(event.sessionID);
+    sessions.delete(event.sessionID);
+  });
 
   await ctx.tool.hook('execute.before', (event) => {
     if (!isFileMutationTool(event.tool)) {
@@ -240,20 +276,23 @@ export async function registerReviewGuard(
     const summaries = operations.map((operation) =>
       summarizeOperation(operation, ctx.location.directory),
     );
-    pendingMutations.set(event.id, summaries);
+    pendingMutations.set(event.id, {
+      sessionID: event.sessionID,
+      summaries,
+    });
   });
 
   await ctx.tool.hook('execute.after', (event) => {
-    const summaries = pendingMutations.get(event.id);
+    const entry = pendingMutations.get(event.id);
     pendingMutations.delete(event.id);
     if (event.status !== 'completed' || !isFileMutationTool(event.tool)) {
       return;
     }
     const state = sessions.get(event.sessionID);
-    if (summaries === undefined) {
+    if (entry === undefined) {
       return;
     }
-    for (const summary of summaries) {
+    for (const summary of entry.summaries) {
       if (summary.identical) {
         continue;
       }
@@ -316,7 +355,11 @@ export async function registerReviewGuard(
       signals,
       maxPasses,
     });
-    if (decision === undefined) {
+    if (decision.kind === 'skip') {
+      clearPendingReview(state);
+      return;
+    }
+    if (decision.kind === 'none') {
       return;
     }
 
@@ -340,6 +383,15 @@ export async function registerReviewGuard(
   });
 }
 
+type ReviewDecisionResult =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'skip' }
+  | {
+    readonly kind: 'steer';
+    readonly steer: string;
+    readonly isCodeReview: boolean;
+  };
+
 function reviewDecision({
   state,
   settings,
@@ -352,21 +404,21 @@ function reviewDecision({
   readonly notes: readonly string[];
   readonly signals: ReviewSignals;
   readonly maxPasses: number;
-}): { readonly steer: string; readonly isCodeReview: boolean } | undefined {
+}): ReviewDecisionResult {
   const steer = pendingReviewSteer(state, maxPasses, notes);
   if (steer === undefined) {
-    return undefined;
+    return { kind: 'none' };
   }
   const isCodeReview = state.steeredThisTurn
     ? state.mutatedCodeSinceReview
     : state.mutatedCode;
   if (!isCodeReview) {
-    return { steer, isCodeReview };
+    return { kind: 'steer', steer, isCodeReview };
   }
   if (!shouldFireCodeReview(signals, settings.review)) {
-    return undefined;
+    return { kind: 'skip' };
   }
-  return { steer, isCodeReview };
+  return { kind: 'steer', steer, isCodeReview };
 }
 
 function summarizeOperation(

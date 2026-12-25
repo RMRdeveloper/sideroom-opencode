@@ -89,7 +89,7 @@ interface GuardEnv {
   readonly settings: { value: SideroomSettings };
   readonly requests: JevHttpRequest[];
   reportCount: number;
-  readonly controller: { cancelAll: () => void };
+  readonly controller: { cancelAll: () => void; resetAll: () => void };
 }
 
 async function createGuard(options: {
@@ -98,6 +98,7 @@ async function createGuard(options: {
   readonly handler?: GuardHandler;
   readonly sessionEvents?: SessionEvents;
   readonly isSessionRunning?: (sessionID: string) => boolean;
+  readonly isSubagent?: (sessionID: string) => Promise<boolean>;
   readonly useDefaultSettings?: boolean;
 } = {}): Promise<GuardEnv> {
   const root = mkdtempSync(join(tmpdir(), 'sideroom-jev-guard-'));
@@ -125,7 +126,7 @@ async function createGuard(options: {
     settings,
     requests,
     reportCount: 0,
-    controller: { cancelAll: () => {} },
+    controller: { cancelAll: () => {}, resetAll: () => {} },
   };
   const responseHandler =
     options.handler ?? responseWith({});
@@ -143,6 +144,7 @@ async function createGuard(options: {
       options.useDefaultSettings === true ? undefined : () => settings.value,
     sessionEvents: options.sessionEvents,
     isSessionRunning: options.isSessionRunning,
+    isSubagent: options.isSubagent,
   });
   Object.assign(env.controller, controller);
   return env;
@@ -520,6 +522,22 @@ describe('jev guard code reviews', () => {
         });
         await env.bus.waitForSettle('ses_1');
         assert.equal(env.bus.hasPendingJevNotes('ses_1'), true);
+        assert.equal(
+          env.bus.hasJevReviewedFiles('ses_1', ['src/a.ts'], env.root),
+          true,
+        );
+        assert.equal(
+          env.bus.hasJevReviewedFiles('ses_1', ['src/b.ts'], env.root),
+          false,
+        );
+        assert.equal(
+          env.bus.hasJevReviewedFiles(
+            'ses_1',
+            ['src/a.ts', 'src/b.ts'],
+            env.root,
+          ),
+          false,
+        );
 
         await completeWrite(env, {
           path: 'src/b.ts',
@@ -804,6 +822,7 @@ describe('jev guard failures and control', () => {
         }
         assert.equal(env.requests.length, 3);
         assert.equal(env.globalState.transientFailures, 3);
+        assert.equal(env.globalState.halted, JEV_STATUS.unavailable);
         assert.equal(guardStatus(env.globalState), JEV_STATUS.unavailable);
         assert.equal(shouldCallJev(env.globalState), false);
         assert.equal(env.reportCount, 6);
@@ -1640,6 +1659,140 @@ describe('jev guard ask, todo, and plan reviews', () => {
         env.apiKey.value = undefined;
         await env.host.runIdle('ses_no_key');
         assert.equal(env.requests.length, 1);
+      },
+    );
+  });
+
+  it('sorts tied notes deterministically, keeps subagent calls, handles revert, background jobs, and maxRelatedFiles', async () => {
+    const fakeEvents = createFakeEvents();
+    await withGuard(
+      {
+        apiKey: 'ts_key',
+        settings: { maxNotes: 4, maxRelatedFiles: 1, reviewPlans: true },
+        sessionEvents: fakeEvents.events,
+        isSubagent: async (sessionID) => sessionID === 'ses_child',
+        handler: responseWith((payload): Record<string, number> => {
+          const state = payload.state as {
+            readonly file?: { readonly path?: string };
+            readonly plan?: { readonly text?: string };
+          };
+          if (state.plan !== undefined) {
+            return { 'plan-verification': 0.95 };
+          }
+          if (state.file?.path === 'src/z.ts') {
+            return { 'guard-clauses': 0.9, 'fail-fast': 0.9 };
+          }
+          return { 'guard-clauses': 0.9 };
+        }, { model: 'jev-sort' }),
+      },
+      async (env) => {
+        await completeWrite(env, {
+          path: 'src/z.ts',
+          content: 'export const z = 1;\n',
+          id: 'z_1',
+          sessionID: 'ses_root',
+        });
+        await completeWrite(env, {
+          path: 'src/a.ts',
+          content: 'export const a = 1;\n',
+          id: 'a_1',
+          sessionID: 'ses_root',
+        });
+        await env.bus.waitForSettle('ses_root');
+        assert.equal(env.globalState.calls, 2);
+
+        const batch = env.bus.pullJevNotes('ses_root');
+        assert.ok(batch !== undefined);
+        const aIdx = batch.text.indexOf('`src/a.ts` [guard-clauses]');
+        const zFailIdx = batch.text.indexOf('`src/z.ts` [fail-fast]');
+        const zGuardIdx = batch.text.indexOf('`src/z.ts` [guard-clauses]');
+        assert.ok(aIdx >= 0 && zFailIdx > aIdx && zGuardIdx > zFailIdx);
+
+        await prompt(env, 'ses_child');
+        assert.equal(env.globalState.calls, 2);
+
+        await completeWrite(env, {
+          path: 'src/revert-me.ts',
+          content: 'export const r = 1;\n',
+          id: 'r_1',
+          sessionID: 'ses_root',
+        });
+        await env.bus.waitForSettle('ses_root');
+        assert.equal(env.bus.hasPendingJevNotes('ses_root'), true);
+        assert.equal(
+          env.bus.hasJevReviewedFiles('ses_root', ['src/revert-me.ts'], env.root),
+          true,
+        );
+
+        await fakeEvents.emit('session.revert.committed', undefined);
+        await fakeEvents.emit('session.revert.committed', 'ses_unknown');
+        await fakeEvents.emit('session.revert.committed', 'ses_root');
+        assert.equal(env.bus.hasPendingJevNotes('ses_root'), false);
+        assert.equal(
+          env.bus.hasJevReviewedFiles('ses_root', ['src/revert-me.ts'], env.root),
+          false,
+        );
+
+        writeFileSync(join(env.root, 'src', 'one.ts'), 'export const one = 1;\n');
+        writeFileSync(join(env.root, 'src', 'two.ts'), 'export const two = 2;\n');
+        env.host.setSessionContext('ses_bg_plan', [
+          {
+            type: 'assistant',
+            agent: 'plan',
+            content: [
+              {
+                type: 'text',
+                text: 'Plan: update src/one.ts and src/two.ts.',
+              },
+            ],
+          },
+        ]);
+        const beforePlanCalls = env.requests.length;
+        await env.host.runIdle('ses_bg_plan', [
+          {
+            kind: 'shell',
+            sessionID: 'ses_bg_plan' as never,
+            shellID: 'sh_1',
+            command: 'npm test',
+          },
+        ]);
+        assert.equal(env.requests.length, beforePlanCalls);
+
+        await env.host.runIdle('ses_bg_plan', [
+          {
+            kind: 'shell',
+            sessionID: 'ses_other' as never,
+            shellID: 'sh_2',
+            command: 'npm test',
+          },
+        ]);
+        assert.equal(env.requests.length, beforePlanCalls + 1);
+        const planPayload = payloadFor(env.requests.at(-1)!);
+        assert.deepEqual(
+          (
+            planPayload.state as {
+              readonly files: readonly { readonly path: string }[];
+            }
+          ).files.map((file) => file.path),
+          ['src/one.ts'],
+        );
+
+        await fakeEvents.emit('session.revert.staged', 'ses_bg_plan');
+        await env.host.runIdle('ses_bg_plan');
+        assert.equal(env.requests.length, beforePlanCalls + 2);
+
+        await fakeEvents.emit('session.revert.cleared', 'ses_bg_plan');
+        await env.host.runIdle('ses_bg_plan');
+        assert.equal(env.requests.length, beforePlanCalls + 3);
+
+        await fakeEvents.emit('session.deleted', undefined);
+        await fakeEvents.emit('session.deleted', 'ses_unknown');
+        await fakeEvents.emit('session.deleted', 'ses_bg_plan');
+        await env.host.runIdle('ses_bg_plan');
+        assert.equal(env.requests.length, beforePlanCalls + 4);
+
+        env.controller.resetAll();
+        assert.equal(env.bus.hasPendingJevNotes('ses_bg_plan'), false);
       },
     );
   });

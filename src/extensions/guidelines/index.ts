@@ -9,6 +9,7 @@ import { resolveSideroomConfigDir } from '../../shared/paths.ts';
 import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { appendSystemPartIfMissing } from '../../shared/system-prompt.ts';
+import { registerTurnStart } from '../../shared/turn-lifecycle.ts';
 import { GUIDELINE_SKILL_PATH, GUIDELINES_TOOL_NAME } from './catalog.ts';
 import { executeGuidelines } from './execute.ts';
 import {
@@ -116,13 +117,10 @@ export async function registerGuidelines(
     );
   });
 
-  await ctx.session.hook('prompt', (event) => {
-    if (options.isSessionRunning?.(event.sessionID) === true) {
-      return;
-    }
+  await registerTurnStart(ctx, options, (sessionID) => {
     const settings = readSettings();
     advanceGuidelineTurn(
-      sessions.get(event.sessionID),
+      sessions.get(sessionID),
       settings.guidelines.ttlTurns,
     );
   });
@@ -137,8 +135,14 @@ export async function registerGuidelines(
   };
   options.sessionEvents?.on('session.compaction.ended', resetSession);
   options.sessionEvents?.on('session.forked', resetSession);
+  options.sessionEvents?.on('session.revert.staged', resetSession);
   options.sessionEvents?.on('session.revert.committed', resetSession);
   options.sessionEvents?.on('session.revert.cleared', resetSession);
+  options.sessionEvents?.on('session.deleted', (event) => {
+    if (event.sessionID !== undefined) {
+      sessions.delete(event.sessionID);
+    }
+  });
 }
 
 export async function registerGuidelineReview(

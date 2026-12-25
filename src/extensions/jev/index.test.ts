@@ -310,6 +310,10 @@ describe('jev extension (OpenCode v2)', () => {
 
       await host.runIdle('ses_plan');
       assert.equal(transportCalls, 1);
+
+      controller.retry();
+      await host.runIdle('ses_plan');
+      assert.equal(transportCalls, 2);
       controller.clearApiKey();
     } finally {
       rmSync(root, { recursive: true, force: true });

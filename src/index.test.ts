@@ -391,4 +391,78 @@ describe('sideroom-opencode server plugin (end-to-end)', () => {
       rmSync(configDir, { recursive: true, force: true });
     }
   });
+
+  it('gates apply_patch mutations with guidelines and rules end-to-end', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sideroom-e2e-patch-'));
+    const configDir = mkdtempSync(join(tmpdir(), 'sideroom-e2e-patch-cfg-'));
+    const previousConfigDir = process.env.SIDEROOM_CONFIG_DIR;
+    process.env.SIDEROOM_CONFIG_DIR = configDir;
+    try {
+      const host = createFakeOpenCodeHost(root);
+      const cleanup = await plugin.setup(host.ctx);
+      const patchText = [
+        '*** Begin Patch',
+        '*** Add File: src/patched.ts',
+        '+export const bad: any = 1;',
+        '*** End Patch',
+      ].join('\n');
+
+      await assert.rejects(
+        () =>
+          host.runToolBefore({
+            tool: 'apply_patch',
+            codemode: false,
+            sessionID: 'ses_patch' as never,
+            agent: 'build' as never,
+            messageID: 'msg_1' as never,
+            id: 'call_p1' as never,
+            input: { patchText },
+          }),
+        /sideroom_guidelines/i,
+      );
+
+      const loaded = await host.invokeTool(
+        'sideroom_guidelines',
+        { path: 'src/patched.ts' },
+        { sessionID: 'ses_patch' as never, id: 'call_g1' as never },
+      );
+      await host.runToolAfter({
+        tool: 'sideroom_guidelines',
+        codemode: false,
+        sessionID: 'ses_patch' as never,
+        agent: 'build' as never,
+        messageID: 'msg_1' as never,
+        id: 'call_g1' as never,
+        input: { path: 'src/patched.ts' },
+        status: 'completed',
+        result: loaded,
+      });
+
+      await assert.rejects(
+        () =>
+          host.runToolBefore({
+            tool: 'apply_patch',
+            codemode: false,
+            sessionID: 'ses_patch' as never,
+            agent: 'build' as never,
+            messageID: 'msg_1' as never,
+            id: 'call_p2' as never,
+            input: { patchText },
+          }),
+        /explicit-any/i,
+      );
+
+      if (typeof cleanup === 'function') {
+        await cleanup();
+      }
+    } finally {
+      if (previousConfigDir === undefined) {
+        delete process.env.SIDEROOM_CONFIG_DIR;
+      } else {
+        process.env.SIDEROOM_CONFIG_DIR = previousConfigDir;
+      }
+      rmSync(root, { recursive: true, force: true });
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
 });

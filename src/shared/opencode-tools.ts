@@ -1,6 +1,6 @@
 import type { Tool } from '@opencode/schema/tool';
 
-export const MUTATION_TOOLS = new Set(['write', 'edit', 'patch']);
+export const MUTATION_TOOLS = new Set(['write', 'edit', 'patch', 'apply_patch']);
 export const READ_TOOL = 'read';
 
 export interface TextEdit {
@@ -28,6 +28,7 @@ export type MutationOperation =
   | {
     readonly kind: 'patch';
     readonly path: string;
+    readonly sourcePath?: string;
     readonly addedLines: readonly string[];
     readonly hunks: readonly PatchHunk[];
   }
@@ -58,7 +59,7 @@ export function extractMutationOperations(
   if (toolName === 'edit') {
     return extractEditOperations(input);
   }
-  if (toolName === 'patch') {
+  if (toolName === 'patch' || toolName === 'apply_patch') {
     return extractPatchOperations(input);
   }
   return [];
@@ -265,7 +266,7 @@ function parseOpenCodePatch(rawPatch: string): readonly MutationOperation[] {
   while (index < lines.length) {
     const line = lines[index] ?? '';
     if (line.startsWith('*** Add File: ')) {
-      const path = line.slice('*** Add File: '.length).trim();
+      const path = stripPatchQuotes(line.slice('*** Add File: '.length));
       index += 1;
       const added: string[] = [];
       while (index < lines.length && !isPatchHeader(lines[index] ?? '')) {
@@ -282,7 +283,7 @@ function parseOpenCodePatch(rawPatch: string): readonly MutationOperation[] {
     }
 
     if (line.startsWith('*** Delete File: ')) {
-      const path = line.slice('*** Delete File: '.length).trim();
+      const path = stripPatchQuotes(line.slice('*** Delete File: '.length));
       if (path.length > 0) {
         operations.push({ kind: 'delete', path });
       }
@@ -291,11 +292,21 @@ function parseOpenCodePatch(rawPatch: string): readonly MutationOperation[] {
     }
 
     if (line.startsWith('*** Update File: ')) {
-      let path = line.slice('*** Update File: '.length).trim();
+      const originalPath = stripPatchQuotes(
+        line.slice('*** Update File: '.length),
+      );
+      let path = originalPath;
+      let sourcePath: string | undefined;
       index += 1;
       const moveLine = lines[index] ?? '';
       if (moveLine.startsWith('*** Move to: ')) {
-        path = moveLine.slice('*** Move to: '.length).trim();
+        const movedPath = stripPatchQuotes(
+          moveLine.slice('*** Move to: '.length),
+        );
+        if (movedPath.length > 0 && movedPath !== originalPath) {
+          sourcePath = originalPath;
+          path = movedPath;
+        }
         index += 1;
       }
       const addedLines: string[] = [];
@@ -342,7 +353,15 @@ function parseOpenCodePatch(rawPatch: string): readonly MutationOperation[] {
       }
       flushHunk();
       if (path.length > 0) {
-        operations.push({ kind: 'patch', path, addedLines, hunks });
+        operations.push({
+          kind: 'patch',
+          path,
+          ...(sourcePath !== undefined && sourcePath.length > 0
+            ? { sourcePath }
+            : {}),
+          addedLines,
+          hunks,
+        });
       }
       continue;
     }
@@ -351,6 +370,18 @@ function parseOpenCodePatch(rawPatch: string): readonly MutationOperation[] {
   }
 
   return operations;
+}
+
+function stripPatchQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2
+    && trimmed.startsWith('"')
+    && trimmed.endsWith('"')
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }
 
 function isPatchHeader(line: string): boolean {

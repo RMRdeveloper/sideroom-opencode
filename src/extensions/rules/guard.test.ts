@@ -315,6 +315,22 @@ describe('rules guard hooks', () => {
         host.emitHostEvent('session.compaction.ended', { sessionID: 'ses_1' });
         await host.flushEvents();
         assert.equal(bus.readRulesStatus('ses_1')?.openNotes.length, 0);
+
+        for (const eventType of [
+          'session.forked',
+          'session.revert.staged',
+          'session.revert.committed',
+          'session.revert.cleared',
+          'session.deleted',
+        ]) {
+          await beforeTool(host, { id: `warn_${eventType}`, input: warningInput });
+          await afterTool(host, { id: `warn_${eventType}`, input: warningInput });
+          assert.equal(bus.readRulesStatus('ses_1')?.openNotes.length, 1);
+          host.emitHostEvent(eventType, {});
+          host.emitHostEvent(eventType, { sessionID: 'ses_1' });
+          await host.flushEvents();
+          assert.equal(bus.readRulesStatus('ses_1')?.openNotes.length, 0);
+        }
       } finally {
         sessionEvents.dispose();
       }
@@ -401,6 +417,27 @@ describe('rules guard hooks', () => {
       await afterTool(host, { id: 'comment', input: commentInput });
       await assert.rejects(
         () => beforeTool(host, { id: 'any_3', input: anyInput }),
+        /explicit-any/i,
+      );
+
+      await beforeTool(host, { id: 'any_4', input: anyInput });
+      await afterTool(host, { id: 'any_4', input: anyInput });
+      await beforeTool(host, {
+        tool: 'patch',
+        id: 'delete_no_reset',
+        input: {
+          patchText:
+            '*** Begin Patch\n*** Delete File: src/removed.ts\n*** End Patch',
+        },
+      });
+      await beforeTool(host, { id: 'any_still_degraded', input: anyInput });
+      await afterTool(host, { id: 'any_still_degraded', input: anyInput });
+
+      const cleanInput = { path: 'src/clean.ts', content: 'export const safe = 1;\n' };
+      await beforeTool(host, { id: 'clean_reset', input: cleanInput });
+      await afterTool(host, { id: 'clean_reset', input: cleanInput });
+      await assert.rejects(
+        () => beforeTool(host, { id: 'any_5', input: anyInput }),
         /explicit-any/i,
       );
 
@@ -699,6 +736,29 @@ describe('rules guard hooks', () => {
         input: { patchText: deletePatch },
       });
       assert.equal(deleteResult.content, 'ok');
+
+      const movePatch = [
+        '*** Begin Patch',
+        '*** Update File: src/existing.ts',
+        '*** Move to: src/moved-clean.ts',
+        '@@',
+        ' export function f(ok: boolean) {',
+        '-  return 1;',
+        '+  return 2;',
+        ' }',
+        '*** End Patch',
+      ].join('\n');
+      await beforeTool(host, {
+        tool: 'patch',
+        id: 'move_clean',
+        input: { patchText: movePatch },
+      });
+      const moveResult = await afterTool(host, {
+        tool: 'patch',
+        id: 'move_clean',
+        input: { patchText: movePatch },
+      });
+      assert.equal(moveResult.content, 'ok');
     });
   });
 

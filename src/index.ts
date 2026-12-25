@@ -72,11 +72,13 @@ export default Plugin.define({
       skipReview: true,
     });
     await registerRules(ctx, bus, { sessionEvents, isSessionRunning });
+    const isSubagent = async (sessionID: string): Promise<boolean> =>
+      (await sessionParentID(ctx, sessionID)) !== undefined;
+
     await registerGuidelineReview(ctx, bus, {
       sessionEvents,
       isSessionRunning,
-      isSubagent: async (sessionID) =>
-        (await sessionParentID(ctx, sessionID)) !== undefined,
+      isSubagent,
     });
 
     const todo = await registerTodo(ctx, {
@@ -122,6 +124,7 @@ export default Plugin.define({
     const jev = await registerJev(ctx, bus, {
       sessionEvents,
       isSessionRunning,
+      isSubagent,
       onJevUpdated: (snapshot) => {
         emitEvent('jevUpdated', { ...snapshot });
       },

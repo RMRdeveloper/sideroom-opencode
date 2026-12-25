@@ -26,6 +26,7 @@ const SESSION_EVENT_TYPES = [
   'session.revert.staged',
   'session.revert.committed',
   'session.revert.cleared',
+  'session.deleted',
 ] as const;
 
 const STOPPED_EXECUTION_TYPES = new Set<string>([
@@ -33,6 +34,7 @@ const STOPPED_EXECUTION_TYPES = new Set<string>([
   'session.execution.failed',
   'session.execution.interrupted',
   'session.idle',
+  'session.deleted',
 ]);
 
 export function createSessionEvents(ctx: Plugin.Context): SessionEvents {

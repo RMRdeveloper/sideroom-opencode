@@ -202,7 +202,8 @@ export async function registerGuidelineGuard(
         pending === undefined ||
         pending.partial ||
         event.status !== 'completed' ||
-        event.codemode
+        event.codemode ||
+        event.result.metadata?.truncated === true
       ) {
         return;
       }

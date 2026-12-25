@@ -488,8 +488,10 @@ describe('guidelines extension (OpenCode v2)', () => {
       for (const eventType of [
         'session.compaction.ended',
         'session.forked',
+        'session.revert.staged',
         'session.revert.committed',
         'session.revert.cleared',
+        'session.deleted',
       ]) {
         await loadGuideTool(host, 'ses_event', `load_${eventType}`, {
           path: 'src/app.ts',
@@ -508,8 +510,10 @@ describe('guidelines extension (OpenCode v2)', () => {
       });
       host.emitHostEvent('session.compaction.ended', {});
       host.emitHostEvent('session.forked', {});
+      host.emitHostEvent('session.revert.staged', {});
       host.emitHostEvent('session.revert.committed', {});
       host.emitHostEvent('session.revert.cleared', {});
+      host.emitHostEvent('session.deleted', {});
       await host.flushEvents();
       await host.runSessionHook('prompt', {
         sessionID: 'ses_keep' as never,

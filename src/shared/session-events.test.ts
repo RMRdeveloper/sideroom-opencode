@@ -42,15 +42,19 @@ describe('session events bridge', () => {
       assert.equal(events.isRunning('ses_1'), true);
 
       host.emitHostEvent('session.idle', { sessionID: 'ses_1' });
+      host.emitHostEvent('session.execution.started', { sessionID: 'ses_del' });
+      host.emitHostEvent('session.deleted', { sessionID: 'ses_del' });
       host.emitHostEvent('session.compaction.ended', { sessionID: 'ses_3' });
       host.emitHostEvent('session.execution.started', {});
       host.emitHostEvent('session.forked', { sessionID: 'ses_child' });
       await host.flushEvents();
       assert.equal(events.isRunning('ses_1'), false);
+      assert.equal(events.isRunning('ses_del'), false);
       assert.deepEqual(seen, [
         { type: 'session.execution.started', sessionID: 'ses_1' },
         { type: 'session.execution.started', sessionID: 'ses_1' },
         { type: 'session.execution.interrupted', sessionID: 'ses_2' },
+        { type: 'session.execution.started', sessionID: 'ses_del' },
         { type: 'session.compaction.ended', sessionID: 'ses_3' },
         { type: 'session.execution.started', sessionID: undefined },
         { type: 'session.forked', sessionID: 'ses_child' },

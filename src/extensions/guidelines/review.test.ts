@@ -16,6 +16,7 @@ import {
   type FakeOpenCodeHost,
 } from '../../shared/test-harness.ts';
 import {
+  clearPendingReview,
   collectReviewSignals,
   createReviewState,
   markReviewSteered,
@@ -286,6 +287,51 @@ describe('review state helpers', () => {
     markReviewSteered(mutatedAgain);
     assert.equal(mutatedAgain.notesSteeredThisTurn, false);
     assert.equal(mutatedAgain.reviewPasses, 1);
+
+    const beforeFirstSteer = stateWith({
+      mutated: true,
+      mutatedCode: true,
+      mutatedSinceReview: true,
+      mutatedCodeSinceReview: true,
+      mutatedTest: true,
+      addedSourceLines: 5,
+      changedFiles: new Set(['src/a.ts']),
+      sourceFiles: new Set(['src/a.ts']),
+      notes: ['n'],
+    });
+    clearPendingReview(beforeFirstSteer);
+    assert.equal(beforeFirstSteer.mutated, false);
+    assert.equal(beforeFirstSteer.mutatedCode, false);
+    assert.equal(beforeFirstSteer.mutatedSinceReview, false);
+    assert.equal(beforeFirstSteer.mutatedCodeSinceReview, false);
+    assert.equal(beforeFirstSteer.mutatedTest, false);
+    assert.equal(beforeFirstSteer.addedSourceLines, 0);
+    assert.equal(beforeFirstSteer.changedFiles.size, 0);
+    assert.equal(beforeFirstSteer.sourceFiles.size, 0);
+    assert.deepEqual(beforeFirstSteer.notes, []);
+    assert.equal(beforeFirstSteer.reviewPasses, 0);
+    assert.equal(beforeFirstSteer.steeredThisTurn, false);
+
+    const afterFirstSteer = stateWith({
+      steeredThisTurn: true,
+      reviewPasses: 1,
+      mutated: true,
+      mutatedCode: true,
+      mutatedSinceReview: true,
+      mutatedCodeSinceReview: true,
+      addedSourceLines: 4,
+      changedFiles: new Set(['src/b.ts']),
+      sourceFiles: new Set(['src/b.ts']),
+    });
+    clearPendingReview(afterFirstSteer);
+    assert.equal(afterFirstSteer.mutated, true);
+    assert.equal(afterFirstSteer.mutatedCode, true);
+    assert.equal(afterFirstSteer.mutatedSinceReview, false);
+    assert.equal(afterFirstSteer.mutatedCodeSinceReview, false);
+    assert.equal(afterFirstSteer.addedSourceLines, 0);
+    assert.equal(afterFirstSteer.changedFiles.size, 0);
+    assert.equal(afterFirstSteer.sourceFiles.size, 0);
+    assert.equal(afterFirstSteer.reviewPasses, 1);
   });
 
   it('collects rule, test, and diff signals at exact thresholds', () => {
@@ -900,6 +946,25 @@ describe('review guard hooks', () => {
         assert.equal(host.syntheticCalls.length, 1);
 
         await mutateWrite(host, {
+          id: 'staged_write',
+          input: { path: 'src/staged.ts', content: 'export const staged = 1;\n' },
+        });
+        host.emitHostEvent('session.revert.staged', { sessionID: 'ses_1' });
+        await host.flushEvents();
+        await host.runIdle('ses_1');
+        assert.equal(host.syntheticCalls.length, 1);
+
+        await mutateWrite(host, {
+          id: 'deleted_write',
+          input: { path: 'src/deleted-ses.ts', content: 'export const d = 1;\n' },
+        });
+        host.emitHostEvent('session.deleted', {});
+        host.emitHostEvent('session.deleted', { sessionID: 'ses_1' });
+        await host.flushEvents();
+        await host.runIdle('ses_1');
+        assert.equal(host.syntheticCalls.length, 1);
+
+        await mutateWrite(host, {
           id: 'missing_session_write',
           input: { path: 'src/nosession.ts', content: 'export const none = 1;\n' },
         });
@@ -911,6 +976,102 @@ describe('review guard hooks', () => {
       } finally {
         sessionEvents.dispose();
       }
+    });
+  });
+
+  it('clears pending code diff when skipWhenVerified omits a clean turn without spending a pass', async () => {
+    await withTempDir(async (root) => {
+      const host = createFakeOpenCodeHost(root);
+      const bus = createSideroomBus();
+      await registerReviewGuard(host.ctx, bus, {
+        loadSettings: () =>
+          settingsWith({
+            skipWhenVerified: true,
+            maxPasses: 1,
+            nonTrivialSourceLines: 3,
+            unreviewedDiffLines: 0,
+            unreviewedDiffFiles: 0,
+          }),
+        hasTestSetup: () => true,
+      });
+
+      await mutateWrite(host, {
+        id: 'clean_1',
+        input: {
+          path: 'src/small1.ts',
+          content: 'export const a = 1;\nexport const b = 2;\n',
+        },
+      });
+      await host.runIdle('ses_1');
+      assert.equal(host.syntheticCalls.length, 0);
+
+      await mutateWrite(host, {
+        id: 'clean_2',
+        input: {
+          path: 'src/small2.ts',
+          content: 'export const c = 3;\nexport const d = 4;\n',
+        },
+      });
+      await host.runIdle('ses_1');
+      assert.equal(host.syntheticCalls.length, 0);
+
+      await mutateWrite(host, {
+        id: 'non_trivial',
+        input: {
+          path: 'src/big.ts',
+          content:
+            'export const l1 = 1;\nexport const l2 = 2;\nexport const l3 = 3;\n',
+        },
+      });
+      await host.runIdle('ses_1');
+      assert.equal(host.syntheticCalls.length, 1);
+      assert.doesNotMatch(host.syntheticCalls[0]?.text ?? '', /small1|small2/);
+      assert.match(host.syntheticCalls[0]?.text ?? '', /src\/big\.ts/);
+    });
+  });
+
+  it('drops orphaned pending mutations for a session on turn reset without affecting other sessions', async () => {
+    await withTempDir(async (root) => {
+      const host = createFakeOpenCodeHost(root);
+      const bus = createSideroomBus();
+      await registerReviewGuard(host.ctx, bus, {
+        loadSettings: () =>
+          settingsWith({
+            skipWhenVerified: false,
+            nonTrivialSourceLines: 0,
+            unreviewedDiffLines: 0,
+            unreviewedDiffFiles: 0,
+          }),
+        hasTestSetup: () => false,
+      });
+
+      await beforeTool(host, {
+        id: 'orphan_s1',
+        sessionID: 'ses_1',
+        input: { path: 'src/s1.ts', content: 'export const s1 = 1;\n' },
+      });
+      await beforeTool(host, {
+        id: 'keep_s2',
+        sessionID: 'ses_2',
+        input: { path: 'src/s2.ts', content: 'export const s2 = 1;\n' },
+      });
+
+      await prompt(host, 'ses_1');
+      await afterTool(host, {
+        id: 'orphan_s1',
+        sessionID: 'ses_1',
+        input: { path: 'src/s1.ts' },
+      });
+      await afterTool(host, {
+        id: 'keep_s2',
+        sessionID: 'ses_2',
+        input: { path: 'src/s2.ts' },
+      });
+
+      await host.runIdle('ses_1');
+      await host.runIdle('ses_2');
+      assert.equal(host.syntheticCalls.length, 1);
+      assert.equal(host.syntheticCalls[0]?.sessionID, 'ses_2');
     });
   });
 });

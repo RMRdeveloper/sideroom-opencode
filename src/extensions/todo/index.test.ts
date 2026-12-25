@@ -174,12 +174,47 @@ describe('todo extension (OpenCode v2)', () => {
     assert.equal(afterCompaction.messages.length, 1);
 
     host.setSessionContext('ses_parent', []);
+    await host.runToolAfter({
+      tool: 'write',
+      codemode: false,
+      sessionID: 'ses_parent' as never,
+      agent: 'build' as never,
+      messageID: 'msg_before_revert' as never,
+      id: 'call_before_revert' as never,
+      input: { path: 'src/a.ts', content: 'export const a = 1;' },
+      status: 'completed',
+      result: { content: 'ok' },
+    });
+    assert.equal(host.syntheticCalls.length, 1);
+
     host.emitHostEvent('session.revert.committed', {
       sessionID: 'ses_parent',
       to: 'msg_0',
     });
     await host.flushEvents();
     assert.deepEqual(controller.getItems('ses_parent'), []);
+    await host.runToolAfter({
+      tool: 'write',
+      codemode: false,
+      sessionID: 'ses_parent' as never,
+      agent: 'build' as never,
+      messageID: 'msg_after_revert' as never,
+      id: 'call_after_revert' as never,
+      input: { path: 'src/b.ts', content: 'export const b = 1;' },
+      status: 'completed',
+      result: { content: 'ok' },
+    });
+    assert.equal(host.syntheticCalls.length, 2);
+    host.emitHostEvent('session.revert.staged', {
+      sessionID: 'ses_parent',
+    });
+    await host.flushEvents();
+    assert.deepEqual(controller.getItems('ses_parent'), []);
+
+    host.emitHostEvent('session.deleted', {});
+    host.emitHostEvent('session.deleted', { sessionID: 'ses_parent' });
+    await host.flushEvents();
+    assert.equal(host.storage.has('sideroom:todo:ses_parent'), false);
     sessionEvents.dispose();
   });
 });

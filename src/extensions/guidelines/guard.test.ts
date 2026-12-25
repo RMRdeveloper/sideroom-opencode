@@ -602,6 +602,20 @@ describe('guideline guard hooks', () => {
         result: { content: [] },
       });
       assert.equal(state.pendingLoads.size, 0);
+
+      await runReadBefore(host, {
+        id: 'read_truncated',
+        path: GUIDELINE_SKILL_PATH,
+      });
+      await runAfter(host, {
+        tool: 'read',
+        id: 'read_truncated',
+        result: {
+          content: readFileSync(GUIDELINE_SKILL_PATH, 'utf8'),
+          metadata: { truncated: true },
+        },
+      });
+      assert.equal(state.skillRead, false);
     });
   });
 });

@@ -4,6 +4,7 @@ import { completedToolCalls } from '../../shared/session-history.ts';
 import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
 import { appendSystemPartIfMissing } from '../../shared/system-prompt.ts';
+import { registerTurnStart } from '../../shared/turn-lifecycle.ts';
 import { TOOL_TEXT_VOICE_NOTE } from '../../shared/voice-text.ts';
 import {
   applyTodoParams,
@@ -157,6 +158,9 @@ export async function registerTodo(
     const messages = await ctx.session.context({
       sessionID: sessionID as never,
     });
+    const state = sessions.get(sessionID);
+    state.remindedThisTurn = false;
+    state.lastSentBlock = undefined;
     await commit(sessionID, itemsFromHistory(messages));
   };
 
@@ -202,11 +206,8 @@ export async function registerTodo(
     appendSystemPartIfMissing(event.system, TODO_PROMPT_HEADING, TODO_PROMPT);
   });
 
-  await ctx.session.hook('prompt', (event) => {
-    if (options.isSessionRunning?.(event.sessionID) === true) {
-      return;
-    }
-    const state = sessions.get(event.sessionID);
+  await registerTurnStart(ctx, options, (sessionID) => {
+    const state = sessions.get(sessionID);
     state.remindedThisTurn = false;
   });
 
@@ -240,8 +241,16 @@ export async function registerTodo(
     sessions.get(event.sessionID).lastSentBlock = undefined;
   });
   options.sessionEvents?.on('session.forked', reconstructEvent);
+  options.sessionEvents?.on('session.revert.staged', reconstructEvent);
   options.sessionEvents?.on('session.revert.committed', reconstructEvent);
   options.sessionEvents?.on('session.revert.cleared', reconstructEvent);
+  options.sessionEvents?.on('session.deleted', async (event) => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    sessions.delete(event.sessionID);
+    await ctx.storage.remove(`${STORAGE_PREFIX}${event.sessionID}`);
+  });
 
   await ctx.tool.hook('execute.after', async (event) => {
     if (event.status !== 'completed' || !isFileMutationTool(event.tool)) {

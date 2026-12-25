@@ -21,6 +21,7 @@ import {
 import { readFileIfExists } from '../../shared/read-file.ts';
 import type { SessionEvents } from '../../shared/session-events.ts';
 import { createSessionRegistry } from '../../shared/session-state.ts';
+import { registerTurnStart } from '../../shared/turn-lifecycle.ts';
 import {
   askJevRequest,
   JEV_FAILURE,
@@ -110,6 +111,7 @@ export interface JevGuardDependencies {
   readonly loadSettings?: () => SideroomSettings;
   readonly sessionEvents?: SessionEvents;
   readonly isSessionRunning?: (sessionID: string) => boolean;
+  readonly isSubagent?: (sessionID: string) => Promise<boolean>;
 }
 
 export function createJevGlobalState(): JevGlobalState {
@@ -175,7 +177,10 @@ export async function registerJevGuard(
   bus: SideroomBus,
   globalState: JevGlobalState,
   dependencies: JevGuardDependencies,
-): Promise<{ readonly cancelAll: () => void }> {
+): Promise<{
+  readonly cancelAll: () => void;
+  readonly resetAll: () => void;
+}> {
   const readSettings =
     dependencies.loadSettings ?? (() => DEFAULT_SIDEROOM_SETTINGS);
   const seenSessions = new Set<string>();
@@ -190,6 +195,7 @@ export async function registerJevGuard(
     turn: 0,
   }));
 
+  const lastReviewedPlan = new Map<string, string>();
   const cancelEvent = (event: {
     readonly sessionID: string | undefined;
   }): void => {
@@ -200,6 +206,33 @@ export async function registerJevGuard(
   };
   dependencies.sessionEvents?.on('session.execution.interrupted', cancelEvent);
   dependencies.sessionEvents?.on('session.execution.failed', cancelEvent);
+
+  const revertEvent = (event: {
+    readonly sessionID: string | undefined;
+  }): void => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    lastReviewedPlan.delete(event.sessionID);
+    if (!sessions.has(event.sessionID)) {
+      return;
+    }
+    resetJevSessionTurn(sessions.get(event.sessionID));
+  };
+  dependencies.sessionEvents?.on('session.revert.staged', revertEvent);
+  dependencies.sessionEvents?.on('session.revert.committed', revertEvent);
+  dependencies.sessionEvents?.on('session.revert.cleared', revertEvent);
+  dependencies.sessionEvents?.on('session.deleted', (event) => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    lastReviewedPlan.delete(event.sessionID);
+    seenSessions.delete(event.sessionID);
+    if (sessions.has(event.sessionID)) {
+      sessions.get(event.sessionID).queue.cancel();
+      sessions.delete(event.sessionID);
+    }
+  });
 
   bus.registerSettleWaiter(async (sessionID) => {
     if (!sessions.has(sessionID)) {
@@ -259,21 +292,18 @@ export async function registerJevGuard(
     },
   });
 
-  await ctx.session.hook('prompt', (event) => {
-    if (dependencies.isSessionRunning?.(event.sessionID) === true) {
-      return;
+  await registerTurnStart(ctx, dependencies, async (sessionID) => {
+    const session = sessions.get(sessionID);
+    resetJevSessionTurn(session);
+    if (!seenSessions.has(sessionID)) {
+      seenSessions.add(sessionID);
+      const subagent =
+        dependencies.isSubagent !== undefined
+        && (await dependencies.isSubagent(sessionID));
+      if (!subagent) {
+        globalState.calls = 0;
+      }
     }
-    const session = sessions.get(event.sessionID);
-    session.queue.cancel();
-    if (!seenSessions.has(event.sessionID)) {
-      seenSessions.add(event.sessionID);
-      globalState.calls = 0;
-    }
-    resetWorkflowEvidence(session.evidence);
-    session.notedThisTurn.clear();
-    session.reviewedThisTurn.clear();
-    session.bufferedNotes = [];
-    session.planNotes = [];
     session.turn += 1;
     globalState.rateLimitedThisTurn = false;
     globalState.metrics.settle(session.turn);
@@ -455,8 +485,13 @@ export async function registerJevGuard(
     }
   });
 
-  const lastReviewedPlan = new Map<string, string>();
   await ctx.session.hook('experimental.idle', async (event) => {
+    const ownBackground = event.background.some(
+      (job) => job.sessionID === event.sessionID,
+    );
+    if (ownBackground) {
+      return;
+    }
     const settings = readSettings();
     let planScheduled = false;
     if (settings.jev.reviewPlans) {
@@ -473,7 +508,11 @@ export async function registerJevGuard(
         && shouldCallJev(globalState)
         && lastReviewedPlan.get(event.sessionID) !== reply.text
       ) {
-        const files = readPlanFiles(ctx.location.directory, reply.text);
+        const files = readPlanFiles(
+          ctx.location.directory,
+          reply.text,
+          settings.jev.maxRelatedFiles,
+        );
         const requestBody = fitPlanRequest(
           reply.text,
           files,
@@ -523,6 +562,16 @@ export async function registerJevGuard(
       for (const [, session] of sessions.entries()) {
         session.queue.cancel();
       }
+    },
+    resetAll() {
+      for (const [, session] of sessions.entries()) {
+        session.queue.cancel();
+        resetWorkflowEvidence(session.evidence);
+        session.reviewedThisTurn.clear();
+        session.bufferedNotes = [];
+        session.planNotes = [];
+      }
+      lastReviewedPlan.clear();
     },
   };
 }
@@ -585,14 +634,13 @@ function scheduleRequest({
         report();
         return;
       }
+      globalState.halted = undefined;
       globalState.transientFailures = 0;
       if (attempt.model !== undefined) {
         globalState.lastModel = attempt.model;
       }
       if (isCodeReview) {
-        for (const sourcePath of sourcePaths) {
-          session.reviewedThisTurn.add(sourcePath);
-        }
+        session.reviewedThisTurn.add(subject);
       }
       const findings = attempt.findings ?? [];
       const fresh = findings.filter(
@@ -649,9 +697,34 @@ function selectDeliverableNotes(
     }
     return !session.notedThisTurn.has(findingKey(note.path, note.ruleId));
   });
-  filtered.sort((left, right) => right.probability - left.probability);
+  filtered.sort(
+    (left, right) =>
+      right.probability - left.probability
+      || compareText(left.path, right.path)
+      || compareText(left.ruleId, right.ruleId),
+  );
   const limit = settings.jev.maxNotes;
   return limit > 0 ? filtered.slice(0, limit) : [];
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
+}
+
+function resetJevSessionTurn(session: JevSessionState): void {
+  session.queue.cancel();
+  resetWorkflowEvidence(session.evidence);
+  session.pending.clear();
+  session.notedThisTurn.clear();
+  session.reviewedThisTurn.clear();
+  session.bufferedNotes = [];
+  session.planNotes = [];
 }
 
 function allReviewableFilesReviewed(
@@ -695,6 +768,9 @@ function recordFailure(state: JevGlobalState, failure: JevFailure): void {
     return;
   }
   state.transientFailures += 1;
+  if (state.transientFailures >= JEV_TRANSIENT_FAILURE_LIMIT) {
+    state.halted = JEV_STATUS.unavailable;
+  }
 }
 
 function clearBufferedNotesForPath(
@@ -782,7 +858,11 @@ function extractPendingMutation(
       lines: addedLinesForEdit(operation.edits),
     };
   }
-  const previous = readFileIfExists(absolutePath);
+  const sourcePath =
+    operation.sourcePath === undefined
+      ? absolutePath
+      : (resolveFileToolPath(cwd, operation.sourcePath) ?? absolutePath);
+  const previous = readFileIfExists(sourcePath);
   const proposed =
     previous === undefined
       ? undefined
@@ -804,9 +884,10 @@ function extractPendingMutation(
 function readPlanFiles(
   cwd: string,
   plan: string,
+  maxRelatedFiles: number,
 ): readonly PlanEvidenceFile[] {
   const files: PlanEvidenceFile[] = [];
-  for (const mentionedPath of filePathsIn(plan)) {
+  for (const mentionedPath of filePathsIn(plan, maxRelatedFiles)) {
     const absolute = resolveFileToolPath(cwd, mentionedPath);
     if (absolute === undefined) {
       continue;

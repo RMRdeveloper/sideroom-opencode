@@ -146,8 +146,16 @@ export async function registerModifiedFiles(
     await commit(event.sessionID, files);
   };
   options.sessionEvents?.on('session.forked', reconstructEvent);
+  options.sessionEvents?.on('session.revert.staged', reconstructEvent);
   options.sessionEvents?.on('session.revert.committed', reconstructEvent);
   options.sessionEvents?.on('session.revert.cleared', reconstructEvent);
+  options.sessionEvents?.on('session.deleted', async (event) => {
+    if (event.sessionID === undefined) {
+      return;
+    }
+    sessions.delete(event.sessionID);
+    await ctx.storage.remove(`${STORAGE_PREFIX}${event.sessionID}`);
+  });
 
   return {
     async getFiles(sessionID) {

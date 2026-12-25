@@ -300,6 +300,21 @@ describe('modified-files persistence and reconstruction', () => {
       host.emitHostEvent('session.revert.cleared', {});
       await host.flushEvents();
       assert.equal((await controller.getFiles('ses_history')).length, 3);
+
+      host.setSessionContext('ses_history', []);
+      host.emitHostEvent('session.revert.staged', {
+        sessionID: 'ses_history',
+      });
+      await host.flushEvents();
+      assert.deepEqual(await controller.getFiles('ses_history'), []);
+
+      host.emitHostEvent('session.deleted', {});
+      host.emitHostEvent('session.deleted', { sessionID: 'ses_history' });
+      await host.flushEvents();
+      assert.equal(
+        host.storage.has('sideroom:modified-files:ses_history'),
+        false,
+      );
     } finally {
       sessionEvents.dispose();
     }

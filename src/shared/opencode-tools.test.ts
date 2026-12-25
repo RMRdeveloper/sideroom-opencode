@@ -10,10 +10,11 @@ import {
 } from './opencode-tools.ts';
 
 describe('opencode-tools', () => {
-  it('recognizes write, edit, and patch as file mutation tools', () => {
+  it('recognizes write, edit, patch, and apply_patch as file mutation tools', () => {
     assert.equal(isFileMutationTool('write'), true);
     assert.equal(isFileMutationTool('edit'), true);
     assert.equal(isFileMutationTool('patch'), true);
+    assert.equal(isFileMutationTool('apply_patch'), true);
     assert.equal(isFileMutationTool('read'), false);
     assert.equal(isFileMutationTool('shell'), false);
   });
@@ -94,6 +95,10 @@ describe('opencode-tools', () => {
     ].join('\n');
 
     const ops = extractMutationOperations('patch', { patchText });
+    assert.deepEqual(
+      extractMutationOperations('apply_patch', { patchText }),
+      ops,
+    );
     assert.equal(ops.length, 3);
     assert.deepEqual(ops[0], {
       kind: 'write',
@@ -307,6 +312,7 @@ describe('opencode-tools', () => {
       {
         kind: 'patch',
         path: 'src/moved.ts',
+        sourcePath: 'old/name.ts',
         addedLines: ['add', 'second'],
         hunks: [
           {
@@ -317,6 +323,36 @@ describe('opencode-tools', () => {
         ],
       },
     ]);
+    assert.deepEqual(
+      extractMutationOperations('patch', {
+        patchText: [
+          '*** Begin Patch',
+          '*** Add File: "src/my file.ts"',
+          '+export const spaced = 1;',
+          '*** Delete File: "src/old file.ts"',
+          '*** Update File: "src/a.ts"',
+          '*** Move to: "src/b.ts"',
+          '@@',
+          '+const moved = 2;',
+          '*** End Patch',
+        ].join('\n'),
+      }),
+      [
+        {
+          kind: 'write',
+          path: 'src/my file.ts',
+          content: 'export const spaced = 1;',
+        },
+        { kind: 'delete', path: 'src/old file.ts' },
+        {
+          kind: 'patch',
+          path: 'src/b.ts',
+          sourcePath: 'src/a.ts',
+          addedLines: ['const moved = 2;'],
+          hunks: [{ oldLines: [], newLines: ['const moved = 2;'] }],
+        },
+      ],
+    );
     assert.deepEqual(extractMutationOperations('patch', { text: patch }), extractMutationOperations('patch', { patch }));
     assert.deepEqual(extractMutationOperations('patch', {}), []);
     assert.deepEqual(
