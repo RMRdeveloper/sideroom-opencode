@@ -1,6 +1,6 @@
 ---
 name: sideroom-codebase-design
-description: "Shared vocabulary for designing deep modules. Use when a chosen module's interface, depth, seam, or test surface is the question; not for scanning a repository for refactoring candidates first (use sideroom-improve-architecture)."
+description: "Design or restructure deep modules with clean interfaces and seams. Use when shaping a chosen module's interface, depth, seam, dependency boundary, or testability, or comparing competing module designs. Not for scanning a repository for refactoring candidates first (user-invoked @sideroom-improve-architecture)."
 license: MIT
 metadata:
   author: RMRdeveloper

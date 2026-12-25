@@ -1,6 +1,6 @@
 ---
 name: sideroom-user-stories
-description: "Write, split, or review a user story, bug report, or acceptance criteria from settled decisions. Text only unless publication is requested; not for exploring unresolved requirements first (use sideroom-grill)."
+description: "Write, split, or review user stories, bug reports, and acceptance criteria from settled decisions (text only unless publication is requested). Use when turning settled product or technical decisions into tickets or reviewing acceptance criteria. Not for exploring unresolved requirements first (use sideroom-grill)."
 license: MIT
 metadata:
   author: RMRdeveloper

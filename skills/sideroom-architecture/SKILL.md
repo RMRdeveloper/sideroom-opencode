@@ -1,6 +1,6 @@
 ---
 name: sideroom-architecture
-description: "Resolve an unsettled architectural choice before code: boundaries, data ownership, contracts, failure, operations, or cost. Use when a change forces one; not for product scoping (sideroom-grill) or codebase scans (sideroom-improve-architecture)."
+description: "Resolve unsettled architectural decisions before coding. Use when a change introduces or alters module boundaries, data ownership, integration contracts, persistence, failure behavior, operations, cost, or lock-in. Not for product scoping (use sideroom-grill) or codebase audits (user-invoked @sideroom-improve-architecture)."
 license: MIT
 metadata:
   author: RMRdeveloper

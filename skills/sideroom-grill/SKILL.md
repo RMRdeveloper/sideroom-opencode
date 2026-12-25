@@ -1,6 +1,6 @@
 ---
 name: sideroom-grill
-description: "Explore an open problem or interview a non-trivial plan in rounds until nothing is silently assumed. Diverges when direction is open, then converges; not for small settled edits or drafting stories once decisions close (use sideroom-user-stories)."
+description: "Explore open problems and interview non-trivial plans in rounds via sideroom_ask until no assumption stays hidden. Use when brainstorming approaches, exploring an early idea, or planning a non-trivial change with unresolved requirements. Not for small settled edits or drafting stories from settled decisions (use sideroom-user-stories)."
 license: MIT
 metadata:
   author: RMRdeveloper

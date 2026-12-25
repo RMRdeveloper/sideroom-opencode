@@ -1,6 +1,6 @@
 ---
 name: sideroom-debug
-description: "Investigate a bug, failing test, or flaky check from observed evidence: reproduce first, isolate the root cause, prove it with a regression test, then fix it. Not for speculative refactoring (sideroom-improve-architecture) or PR review (sideroom-review)."
+description: "Diagnose and fix bugs from observed evidence: reproduce, isolate root cause, add a regression test, then fix. Use when debugging a bug, failing test, unexpected runtime behavior, or flaky check before editing code. Not for PR review (use sideroom-review) or codebase audits (user-invoked @sideroom-improve-architecture)."
 license: MIT
 metadata:
   author: RMRdeveloper

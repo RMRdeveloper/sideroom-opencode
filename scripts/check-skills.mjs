@@ -17,9 +17,13 @@ const EXTERNAL_SIDEROOM_NAMES = new Set([
   'sideroom-opencode',
 ]);
 const EXPECTED_RULE_COUNT = 20;
-const MAX_DESCRIPTION_CHARS = 280;
+const MAX_DESCRIPTION_CHARS = 360;
 const MAX_SKILL_LINES = 120;
 const MAX_LANGUAGE_GUIDE_LINES = 140;
+const HIDDEN_MODEL_SKILLS = new Set([
+  'sideroom-guidelines',
+  'sideroom-improve-architecture',
+]);
 
 const failures = [];
 const notes = [];
@@ -288,12 +292,34 @@ function verifySkills() {
       `${label}: frontmatter "description" must be a non-empty string`,
     );
     if (typeof frontmatter.description === 'string') {
-      const descriptionLength = frontmatter.description.trim().length;
+      const description = frontmatter.description.trim();
+      const descriptionLength = description.length;
       check(
         descriptionLength <= MAX_DESCRIPTION_CHARS,
         `${label}: frontmatter "description" must be <= ${String(MAX_DESCRIPTION_CHARS)} chars (found ${String(descriptionLength)})`,
       );
+      check(
+        !/[<>]/.test(description),
+        `${label}: frontmatter "description" must not contain raw "<" or ">" (OpenCode embeds descriptions into XML without escaping)`,
+      );
+      if (frontmatter['disable-model-invocation'] !== true) {
+        check(
+          /\bUse\b[^.]*\bwhen\b/i.test(description),
+          `${label}: auto-invocable skill description must include an explicit "Use ... when" trigger clause for OpenCode's skill tool`,
+        );
+        for (const hiddenSkill of HIDDEN_MODEL_SKILLS) {
+          const directUsePattern = new RegExp(`\\buse\\s+${hiddenSkill}\\b`, 'i');
+          check(
+            !directUsePattern.test(description),
+            `${label}: auto-invocable skill description must not instruct the model to "use ${hiddenSkill}" (reference @${hiddenSkill} as user-invoked instead)`,
+          );
+        }
+      }
     }
+    check(
+      frontmatter.whenToUse === undefined,
+      `${label}: put activation triggers and exclusion boundaries in "description" instead of "whenToUse" (OpenCode v2 only exposes "description")`,
+    );
     const skillLineCount = raw.split(/\r?\n/).length;
     check(
       skillLineCount <= MAX_SKILL_LINES,

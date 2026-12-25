@@ -1,6 +1,6 @@
 ---
 name: sideroom-guidelines
-description: "Coding contract and language guides for Java, PHP/Laravel, JavaScript, TypeScript, Python, Go, and Rust. Models load it through sideroom_guidelines before any write or edit rather than invoking this skill directly."
+description: "Sideroom coding contract (20 rules) and language guides for Java, PHP/Laravel, JavaScript, TypeScript, Python, Go, and Rust. Reference for @sideroom-guidelines; agents load it automatically via sideroom_guidelines before edits."
 disable-model-invocation: true
 license: MIT
 metadata:
